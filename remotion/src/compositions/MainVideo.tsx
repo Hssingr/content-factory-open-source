@@ -7,6 +7,7 @@ import {
   staticFile,
   useVideoConfig,
 } from "remotion";
+import { AudioDesignTracks } from "../components/AudioDesignTracks";
 import { MediaSection, transitionDurationFrames } from "../components/MediaSection";
 import { StandardSubtitles } from "../components/StandardSubtitles";
 import { Watermark } from "../components/Watermark";
@@ -28,6 +29,10 @@ export const MainVideo: React.FC<MainVideoProps> = ({
   subtitles,
   leading_transition,
   watermark,
+  music,
+  ambience,
+  sfx_cues,
+  audio_mix,
 }) => {
   const { fps } = useVideoConfig();
   const audioSrc = staticFile(audio_file);
@@ -35,6 +40,7 @@ export const MainVideo: React.FC<MainVideoProps> = ({
   return (
     <AbsoluteFill style={{ backgroundColor: "#0a0a0f" }}>
       <Audio src={audioSrc} />
+      <AudioDesignTracks music={music} ambience={ambience} sfxCues={sfx_cues} audioMix={audio_mix} />
 
       {sections.map((section, idx) => {
         const nominalFrom = section.render_start_frame

@@ -45,6 +45,37 @@ _TIMELINE_DRIFT_TOLERANCE = 0.02  # 2%
 _REMOTION_FPS = 30
 
 
+def _build_audio_mix_props(
+    whisper_words: list[dict] | None,
+    *,
+    timeline_start_ms: int = 0,
+    duration_ms: int,
+) -> dict:
+    """Build merged narration speech windows for Remotion-native ducking."""
+    ranges: list[dict] = []
+    for word in whisper_words or []:
+        raw_start = word.get("start_ms")
+        raw_end = word.get("end_ms")
+        start = int(raw_start if raw_start is not None else float(word.get("start", 0)) * 1000)
+        end = int(raw_end if raw_end is not None else float(word.get("end", 0)) * 1000)
+        start, end = start - timeline_start_ms, end - timeline_start_ms
+        start, end = max(0, start), min(duration_ms, end)
+        if end <= start:
+            continue
+        if ranges and start - ranges[-1]["end_ms"] <= 120:
+            ranges[-1]["end_ms"] = max(ranges[-1]["end_ms"], end)
+        else:
+            ranges.append({"start_ms": start, "end_ms": end})
+    return {
+        "speech_ranges": ranges,
+        # -10 dB, centered in Decision 12's 8-12 dB starting range.
+        "duck_multiplier": 10 ** (-10 / 20),
+        "attack_ms": 120,
+        "release_ms": 240,
+        "crossfade_ms": 400,
+    }
+
+
 def _tile_section_frame_ranges(
     sections: list[dict], *, timeline_start_ms: int, duration_ms: int,
     fps: int = _REMOTION_FPS,
@@ -144,6 +175,57 @@ def _assert_timeline_alignment(
         )
 
 
+def _assert_audio_cues_within_bounds(
+    *,
+    duration_ms: int,
+    sfx_cues: list[dict] | None,
+    context: str,
+) -> None:
+    """Raise ValueError if any SFX cue starts before 0 or extends past this
+    video's own ``duration_ms`` beyond the timeline drift tolerance.
+
+    Parallels ``_assert_timeline_alignment()`` (Phase 4 of
+    `code_report/elevenlabs_audio_design_roadmap.md`) — the same
+    "catch a corrupted timeline before it reaches Remotion" checkpoint,
+    scoped to the new optional audio-cue list. Music/ambience need no
+    equivalent check: both play from the composition's own start and are
+    bounded by the composition's own duration automatically (a static,
+    single continuous track has no per-cue start/end to drift).
+
+    Args:
+        duration_ms: Expected video duration in milliseconds.
+        sfx_cues:    Raw cue dicts (``start_ms``/``duration_ms`` keys) as
+                     supplied by the caller — before ``_build_sfx_cues_props()``
+                     field trimming.
+        context:     Human-readable identifier for the error message.
+
+    Raises:
+        ValueError: If any cue starts negative or ends past duration_ms
+            beyond tolerance.
+    """
+    if not sfx_cues or duration_ms <= 0:
+        return
+
+    problems: list[str] = []
+    for i, cue in enumerate(sfx_cues):
+        start = cue.get("start_ms", 0)
+        dur = cue.get("duration_ms", 0)
+        end = start + dur
+        if start < 0:
+            problems.append(f"sfx_cues[{i}] start_ms={start} is negative")
+        drift = abs(end - duration_ms) / duration_ms if end > duration_ms else 0.0
+        if end > duration_ms and drift > _TIMELINE_DRIFT_TOLERANCE:
+            problems.append(
+                f"sfx_cues[{i}] end_ms={end} exceeds duration_ms={duration_ms} "
+                f"(drift={drift:.1%})"
+            )
+
+    if problems:
+        raise ValueError(
+            f"Audio cue alignment invariant violated in {context}: " + "; ".join(problems)
+        )
+
+
 def _build_watermark_props(
     watermark_path: str | None,
     opacity: float = settings.channel_watermark_opacity,
@@ -172,6 +254,85 @@ def _build_watermark_props(
     }
 
 
+# ── Audio design (Phase 4, code_report/elevenlabs_audio_design_roadmap.md) ──
+# Optional music/ambience/SFX props, mirroring the watermark pattern above
+# exactly: caller supplies an already-resolved local path (relative to
+# media_path, the same contract watermark_path already uses — Phase 3's
+# generate_sound_effect_cached() returns paths in exactly this shape), the
+# builder returns None/[] when nothing is supplied, and the props dict key
+# is omitted entirely (never null) rather than written as an empty value.
+# No generation call anywhere in this module — Agent 5 remains a pure
+# consumer of already-resolved cue data (CLAUDE.md §11A.1); this file does
+# not import the shared ElevenLabs audio-design client module at all.
+
+_DEFAULT_AUDIO_CUE_VOLUME = 1.0
+
+
+def _build_music_props(music: dict | None) -> dict | None:
+    """Build the ``music`` props block from a caller-supplied
+    ``{"path": str, "volume": float}`` dict, or None when no music was
+    supplied. ``path`` is already relative to media_path (see the section
+    docstring above) — no ``_audio_rel()`` conversion needed.
+
+    Phase 4 proof-of-concept: static volume only, no ducking (Phase 8).
+    """
+    if not music or not (music.get("path") or music.get("local_path")):
+        return None
+    return {
+        "src": music.get("path") or music["local_path"],
+        "volume": music.get("volume", _DEFAULT_AUDIO_CUE_VOLUME),
+    }
+
+
+def _build_ambience_props(ambience: dict | list[dict] | None) -> dict | list[dict] | None:
+    """Build the ``ambience`` props block from a caller-supplied
+    ``{"path": str, "volume": float}`` dict, or None when no ambience was
+    supplied. ``loop`` is always ``True`` in the emitted props — ambience
+    beds are <=30s ElevenLabs Sound Effects clips (CLAUDE.md §7.9) tiled
+    across a longer section via Remotion-native ``<Audio loop>`` (decided,
+    roadmap §6 Decision 9), never a caller choice.
+    """
+    if isinstance(ambience, list):
+        tracks = [
+            {
+                "src": item.get("path") or item["local_path"],
+                "start_ms": int(item.get("start_ms", 0)),
+                "duration_ms": max(1, int(item.get("end_ms", 0)) - int(item.get("start_ms", 0))),
+                "volume": item.get("volume", _DEFAULT_AUDIO_CUE_VOLUME),
+                "loop": True,
+            }
+            for item in ambience if (item.get("path") or item.get("local_path")) and int(item.get("end_ms", 0)) > int(item.get("start_ms", 0))
+        ]
+        return tracks or None
+    if not ambience or not ambience.get("path"):
+        return None
+    return {
+        "src": ambience["path"],
+        "volume": ambience.get("volume", _DEFAULT_AUDIO_CUE_VOLUME),
+        "loop": True,
+    }
+
+
+def _build_sfx_cues_props(sfx_cues: list[dict] | None) -> list[dict] | None:
+    """Build the ``sfx_cues`` props list from caller-supplied
+    ``{"path": str, "start_ms": int, "duration_ms": int, "volume": float}``
+    dicts, or None when no cues were supplied — an empty/absent cue list is
+    omitted from the props dict entirely (same "key omitted, never null/empty"
+    convention as ``music``/``ambience``/``watermark``), not written as ``[]``.
+    """
+    if not sfx_cues:
+        return None
+    return [
+        {
+            "src": cue["path"],
+            "start_ms": cue.get("start_ms", 0),
+            "duration_ms": cue.get("duration_ms", 0),
+            "volume": cue.get("volume", _DEFAULT_AUDIO_CUE_VOLUME),
+        }
+        for cue in sfx_cues
+    ]
+
+
 def _audio_rel(audio_file_path: str) -> str:
     """Return audio_file_path relative to media_path (for Remotion staticFile)."""
     media_root = Path(settings.media_path).resolve()
@@ -192,6 +353,10 @@ def build_main_props(
     karaoke_subtitles: list[dict],
     watermark_path: str | None = None,
     watermark_opacity: float = settings.channel_watermark_opacity,
+    music: dict | None = None,
+    ambience: dict | list[dict] | None = None,
+    sfx_cues: list[dict] | None = None,
+    whisper_words: list[dict] | None = None,
 ) -> str:
     """Write the main video props JSON and return the file path.
 
@@ -207,6 +372,17 @@ def build_main_props(
                               channel with no logo (CLAUDE.md §8.9).
         watermark_opacity:   Channel.watermark_opacity — ignored when
                               watermark_path is empty.
+        music:                Optional ``{"path": str, "volume": float}`` — an
+                              already-resolved music bed (CLAUDE.md §7.9/§13's
+                              audio-design cache). No planner supplies this yet
+                              (Phase 4 of the roadmap is render-layer plumbing
+                              only) — callers pass hand-fed fixture data.
+        ambience:             Optional ``{"path": str, "volume": float}`` — an
+                              already-resolved ambience bed; always loops at
+                              render time regardless of what this dict says.
+        sfx_cues:             Optional list of
+                              ``{"path": str, "start_ms": int, "duration_ms": int,
+                              "volume": float}`` — already-resolved discrete cues.
 
     Returns:
         Absolute path to the written props JSON file.
@@ -215,6 +391,11 @@ def build_main_props(
         duration_ms=duration_ms,
         sections=sections,
         captions=standard_subtitles,
+        context=f"main props content={content_id} language={language}",
+    )
+    _assert_audio_cues_within_bounds(
+        duration_ms=duration_ms,
+        sfx_cues=sfx_cues,
         context=f"main props content={content_id} language={language}",
     )
 
@@ -231,10 +412,22 @@ def build_main_props(
             sections, timeline_start_ms=0, duration_ms=duration_ms,
         ),
         "subtitles": {"style": "standard", "captions": standard_subtitles},
+        "audio_mix": _build_audio_mix_props(
+            whisper_words, timeline_start_ms=0, duration_ms=duration_ms,
+        ),
     }
     watermark = _build_watermark_props(watermark_path, watermark_opacity)
     if watermark:
         props["watermark"] = watermark
+    music_props = _build_music_props(music)
+    if music_props:
+        props["music"] = music_props
+    ambience_props = _build_ambience_props(ambience)
+    if ambience_props:
+        props["ambience"] = ambience_props
+    sfx_cues_props = _build_sfx_cues_props(sfx_cues)
+    if sfx_cues_props:
+        props["sfx_cues"] = sfx_cues_props
 
     _write_json(file_path, props)
     logger.info("Main props written: %s", file_path)
@@ -249,6 +442,10 @@ def build_short_props(
     karaoke_subtitles: list[dict],
     watermark_path: str | None = None,
     watermark_opacity: float = settings.channel_watermark_opacity,
+    music: dict | None = None,
+    ambience: dict | list[dict] | None = None,
+    sfx_cues: list[dict] | None = None,
+    whisper_words: list[dict] | None = None,
 ) -> str:
     """Write a props JSON file for a single Short and return the file path.
 
@@ -262,6 +459,15 @@ def build_short_props(
                               channel with no logo (CLAUDE.md §8.9).
         watermark_opacity:   Channel.watermark_opacity — ignored when
                               watermark_path is empty.
+        music:                Optional ``{"path": str, "volume": float}`` — see
+                              `build_main_props()`'s docstring; same contract.
+        ambience:             Optional ``{"path": str, "volume": float}`` — see
+                              `build_main_props()`'s docstring; same contract.
+        sfx_cues:             Optional list of already-resolved cue dicts — see
+                              `build_main_props()`'s docstring; ``start_ms`` is
+                              relative to this Short's own timeline (i.e.
+                              already offset from the parent audio file's
+                              ``start_ms``), not the underlying audio file.
 
     Returns:
         Absolute path to the written props JSON file.
@@ -284,6 +490,11 @@ def build_short_props(
         captions=short_captions,
         context=f"short props content={content_id} language={language} short_index={short_index}",
     )
+    _assert_audio_cues_within_bounds(
+        duration_ms=short_end - short_start,
+        sfx_cues=sfx_cues,
+        context=f"short props content={content_id} language={language} short_index={short_index}",
+    )
 
     props = {
         "content_id":  content_id,
@@ -301,10 +512,23 @@ def build_short_props(
         "subtitles":   {"style": "karaoke", "captions": short_captions},
         "part_label":  short.get("part_label", ""),
         "total_parts": short.get("total_parts", 1),
+        "audio_mix": _build_audio_mix_props(
+            whisper_words, timeline_start_ms=short_start,
+            duration_ms=short_end - short_start,
+        ),
     }
     watermark = _build_watermark_props(watermark_path, watermark_opacity)
     if watermark:
         props["watermark"] = watermark
+    music_props = _build_music_props(music)
+    if music_props:
+        props["music"] = music_props
+    ambience_props = _build_ambience_props(ambience)
+    if ambience_props:
+        props["ambience"] = ambience_props
+    sfx_cues_props = _build_sfx_cues_props(sfx_cues)
+    if sfx_cues_props:
+        props["sfx_cues"] = sfx_cues_props
 
     _write_json(file_path, props)
     logger.info("Short %d props written: %s", short_index, file_path)

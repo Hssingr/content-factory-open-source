@@ -534,7 +534,7 @@ Agent ownership:
 |---|---|---|
 | Story discovery and scripts | Agent 2 | discovery, validation handoff, long script generation, deterministic script validation, multilingual scripts, standalone short planning and child short script generation |
 | Audio | Agent 3 | TTS generation, Whisper transcription, audio persistence, audio validation |
-| Visuals | Agent 4 | storyboard generation and validation, beat generation, timestamp mapping, Flux prompt generation and validation, Flux image generation, media reuse, child short visual remap, `VideoSection` persistence, visual-readiness task orchestration |
+| Visuals | Agent 4 | storyboard generation and validation, beat generation, timestamp mapping, Flux prompt generation and validation, Flux image generation, media reuse, child short visual remap, `VideoSection` persistence, visual-readiness task orchestration, audio-design planning and generation (SFX, section ambience, and per-content music) |
 | Rendering | Agent 5 | reading existing `VideoSection`/`AudioFile` rows, subtitles, Remotion props, rendering, render verification, `VideoRender` persistence |
 
 Shared services own only generic infrastructure:
@@ -605,6 +605,22 @@ Agent 5 is a render-only consumer, and status is the pickup source of truth):
 - `VIDEO_DONE` and `GENERATING_VIDEO` are fully retired — see Section 4.3 for
   the complete status ownership table and the dependency graph (Section 3) for
   the parent→child script and visual dependencies this pickup model assumes.
+- **Audio-design (music/ambience/SFX) ownership is Agent 4, mirroring its
+  existing visual-planning-and-generation scope** — resolved by
+  `code_report/elevenlabs_audio_design_roadmap.md` Decision 1. Agent 5
+  remains render-only for this exactly as it already is for visuals: it will
+  read whatever local audio-cue path Agent 4 persists and thread it into
+  props, never plan or generate audio-design content itself. **Phase 5 is
+  the roadmap's own documented point where real wiring begins** —
+  `app/agents/agent4_visuals/services/audio_design_planner.py` (§7.9) is
+  now a real, if still off-by-default, part of Agent 4's visual-generation
+  flow (`run_visual_generation()`'s shared dispatch, folded into the
+  existing `GENERATING_VISUALS` window per Decision 2 — no new
+  `Content.status`). Agent 5 still reads and threads nothing yet — the
+  Phase 5 planner persists cues into `VideoSection.generation_prompt`
+  only; wiring `run_video_generation()`/`_process_language()` to actually
+  populate the `music`/`ambience`/`sfx_cues` props parameters Phase 4
+  already added is a later phase's scope.
 
 ---
 
@@ -1065,6 +1081,324 @@ Rules:
   logic in that agent's own service (as Agent 6's `_resolve_model_key()`
   and Agent 4's `image_router.py` both already do), never duplicate the
   fal.ai call itself.
+
+### 7.9 Shared ElevenLabs Audio-Design Client (Phases 1-9, `code_report/elevenlabs_audio_design_roadmap.md`)
+
+File:
+
+```text
+app/services/elevenlabs_audio_client.py
+```
+
+**Client- and cache-complete for Sound Effects, with render-layer plumbing
+in place end to end, and a real (if still off-by-default) Agent 4 caller
+as of Phase 9.** Music/ambience/SFX generation (the audio-design roadmap)
+is Agent 4 scope (§6A Decision 1 — mirrors Agent 4's existing
+visual-planning-and-generation ownership), the same way
+`app.services.flux_client` (§7.8) is a shared, agent-agnostic service Agent
+4 and Agent 6 both call into. Phase 1 shipped the capability table and pure,
+no-network payload/cache-key builders. Phase 2 added the first real live
+call — `_call_sound_effect()` (low-level, single-attempt) and
+`generate_sound_effect()` (public, with bounded transport retry and
+independent ffprobe duration measurement). Phase 3 added the on-disk cache
+lifecycle — `generate_sound_effect_cached()` (§13's "Audio-design cache"
+entry). Phase 4 added the render-layer plumbing — Remotion prop types, a
+shared `AudioDesignTracks` component, and Python props-builder/
+`_process_language()` threading (below) — proven against a hand-fed
+fixture, not a real generation call. **Phase 5 added the v1 deterministic
+SFX-cue planner** (`app/agents/agent4_visuals/services/audio_design_planner.py`,
+below) — the roadmap's own documented point where real wiring begins
+(§7.9's own prior-phase rule said exactly this: "real planner-driven
+generation begins at Phase 5+"). **Phase 6 adds deterministic section-level
+ambience planning and generation**, persisted in `AudioFile.audio_design`,
+and Agent 5 consumes persisted SFX and ambience automatically for Shorts and
+non-chunked long-form renders. **Phase 7 adds prompt-mode instrumental Music
+generation, cache reuse, deterministic delivery-arc prompting, parent-to-child
+inheritance, persistence, and render consumption.** **Phase 8 normalizes generated
+music/ambience to -15 LUFS and SFX to -18 LUFS with a -2 dBTP ceiling. Base
+render gains are 0.35 music / 0.5 ambience / 0.8 SFX for long-form and
+0.30 music for Shorts, retaining narration-first mix headroom;
+Whisper speech windows drive Remotion-native -10 dB bed ducking (120 ms
+attack, 240 ms release) and 400 ms adjacent-ambience crossfades.** **Phase 9
+adds independent Short capability/volume settings: music and independently
+planned SFX on by default, ambience off; child music/ambience reuse parent
+assets when enabled, while Solo Shorts generate their own.** Chunked long-form
+audio-design remains explicitly excluded by roadmap Decision 8.
+
+Two real ElevenLabs API surfaces exist, confirmed directly against the
+installed `elevenlabs==2.51.0` SDK (Phase 2 read the real, installed
+`elevenlabs/text_to_sound_effects/client.py` source directly — not just
+docs — confirming the exact signature and that `convert()` returns
+`typing.Iterator[bytes]`, the same convention `tts.py`'s
+`client.text_to_speech.convert()` already uses):
+
+- **Sound Effects** — `client.text_to_sound_effects.convert(text,
+  duration_seconds, loop, prompt_influence, model_id, output_format)`,
+  duration 0.5-30s, `loop=True` guarantees a seamlessly tileable clip
+  within that same cap (does not extend generation length). **Implemented**
+  (Phase 2): `_call_sound_effect()` calls it and joins the byte-chunk
+  iterator (`b"".join(...)`) exactly like `tts.py` does.
+- **Music** — `client.music.compose()` (simple `prompt` +
+  `music_length_ms`, 3,000-600,000ms, best-effort target) /
+  `client.music.compose_detailed()` (precise `composition_plan` +
+  `respect_sections_durations=True`, documented `music_v1`-only,
+  `respect_sections_durations`. **Prompt mode is implemented** through
+  `_call_music_compose()`/`generate_music()`/`generate_music_cached()`.
+  Detailed mode is exposed only as a low-level SDK wrapper and is not wired.
+
+`CAPABILITIES: dict[AudioCapability, dict]` has exactly two keys, `"sfx"`
+and `"music"` — these are the real API-level surfaces. `AudioAssetType`
+(`"sfx" | "ambience" | "music"`) is a separate, three-value type used only
+by the payload/cache-key *builder* functions: ambience is not a distinct
+ElevenLabs capability (it reuses the Sound Effects API with `loop=True` —
+there is no separate ambience endpoint), but it is a distinct caller-facing
+asset kind for config flags (`settings.audio_design_allow_ambience`,
+independent of `_allow_sfx`), cache paths, and persisted metadata.
+There is no separate low-level ambience call function by design —
+`generate_sound_effect(..., loop=True)` is the underlying Phase 6 ambience call.
+
+`build_sound_effect_payload()` (now also sends `model_id` —
+`caps["sfx"]["model_id"]`, `"eleven_text_to_sound_v2"`, confirmed against
+the real SDK in Phase 2), `build_ambience_payload()` (a thin `loop=True`
+wrapper over the former), and `build_music_payload()` (simple/prompt-only
+mode) are pure functions — no network, no SDK import. Every numeric bound
+(`duration_seconds`, `music_length_ms`) is silently clamped into its
+documented range rather than sent as-is and left for the API to reject,
+mirroring `flux_client.build_fal_payload()`'s "never send a provider-illegal
+value" convention. `build_music_payload()` deliberately does not implement
+the `composition_plan`/precise-duration path — per the roadmap's own Phase
+7 scope note and its Overengineering flags ("ship deterministic first, do
+not build unused precision"), that mode is implemented only if real Phase 7
+output shows the simple path is insufficient.
+
+`build_cache_key_material(asset_type, prompt, *, duration_ms=None,
+loop=False, cache_key_extra="")` mirrors
+`flux_client.build_cache_key_material()`'s shape exactly — a pure string
+builder, never a hash itself (hashing and the actual cache directory/file
+lookup are `generate_sound_effect_cached()`'s job, Phase 3, below).
+Incorporates `asset_type`, `duration_ms`, and `loop` so a looped ambience
+request and a non-looped SFX request for the identical prompt text can
+never collide on one cache entry (the exact requirement Phase 3 of the
+roadmap calls out).
+
+**Transport retry (Phase 2):** `_call_with_transport_retry()` /
+`is_permanent_provider_error()` are a **local, independent duplicate** of
+`tts.py`'s `_call_tts_with_transport_retry()` /
+`is_permanent_tts_provider_error()` — same bounded-attempts-with-backoff
+shape, same `_PERMANENT_ELEVENLABS_ERROR_CODES` set, same bare-401-is-permanent
+rule, same `TypeError`-propagates-immediately rule. Deliberately a
+duplicate, not a shared extraction — the roadmap itself flagged this as a
+judgment call ("do not over-extract prematurely"); `tts.py` is large and
+high-stakes (§10.3/§10.4), not worth touching for a same-shape helper this
+early. Revisit only if a third ElevenLabs call site needs the identical
+logic. Log family: `AUDIO_DESIGN_TRANSPORT_RETRY`,
+`AUDIO_DESIGN_PERMANENT_PROVIDER_ERROR`, `AUDIO_DESIGN_SFX_GENERATED`.
+
+**Duration measurement (Phase 2):** `_measure_bytes_duration_ms()` writes
+bytes to a temp file and calls
+`app.agents.agent3_audio.services.storage.measure_audio_duration_ms()`
+directly — a deliberate, one-directional import of a pure, generic,
+side-effect-free ffprobe wrapper from Agent 3's package, not an extraction
+to a shared location. `tts.py` itself already reaches into
+`agent3_audio.services.storage` the identical way for the identical reason
+(`_measure_mp3_bytes_duration_ms()`); this module has no real second
+caller yet to justify extracting the function first (CLAUDE.md
+§7.5-§7.8's own extraction trigger is "the moment a second agent genuinely
+needs it" — that moment is Agent 4 actually wiring this client in, not
+before). `generate_sound_effect()` always returns the real, independently
+measured duration — the requested `duration_seconds` is a target only,
+never trusted, matching CLAUDE.md §10.3's "always ffprobe" posture.
+
+**On-disk cache lifecycle (Phase 3):**
+`generate_sound_effect_cached(text, content_id, *, asset_type: Literal["sfx",
+"ambience"]="sfx", duration_seconds=None, prompt_influence=None,
+output_format=..., cache_key_extra="", unit_label="sfx") -> tuple[str,
+int]` is the caller-facing entrypoint a future Agent 4 wiring phase will
+actually call — not `generate_sound_effect()` directly. `loop` is derived
+from `asset_type` (`loop = asset_type == "ambience"`), never a separate
+caller-facing parameter, closing off the footgun of a caller passing
+mismatched `asset_type`/`loop` values. Cache path: see §13's "Audio-design
+cache" entry (`{media_path}/cache/audio_design/{content_id}/{asset_type}/
+{prompt_hash}.mp3`). On a cache hit, duration is always freshly
+re-measured via `measure_audio_duration_ms()` on the cached file directly
+(never stored/trusted from a prior run) — same "always ffprobe, never
+trust a stale value" posture as every other duration measurement in this
+codebase (§10.3). On a miss, calls `generate_sound_effect()`, writes the
+bytes to the cache path, and returns the fresh path + measured duration.
+Logs: `AUDIO_DESIGN_CACHE_HIT`, `AUDIO_DESIGN_CACHE_MISS_WRITTEN`.
+
+**Render-layer plumbing (Phase 4) — proven with a hand-fed fixture, not a
+real generation call:**
+
+- `remotion/src/types.ts` gained `MusicData` (`src`, `volume`),
+  `AmbienceData` (`src`, `volume`, `loop`, optional timing), and `SfxCueData` (`src`,
+  `start_ms`, `duration_ms`, `volume`) interfaces, plus optional
+  `music?`/`ambience?`/`sfx_cues?` fields on both `MainVideoProps` and
+  `ShortProps` — same optional-field shape as `watermark?` (§8.9).
+- `remotion/src/components/AudioDesignTracks.tsx` is a new shared,
+  format-agnostic component (mirrors `Watermark.tsx`'s pattern exactly):
+  mounts a plain `<Audio>` for `music` (if `src` is non-empty), one timed
+  `<Sequence>` containing `<Audio loop>` per ambience section, and one
+  `<Sequence>`-wrapped `<Audio>` per `sfxCues` entry (frame-converted from
+  `start_ms`/`duration_ms`). `MainVideo.tsx` and `Short.tsx` both mount it
+  once, immediately after their narration `<Audio>`/`<Sequence><Audio></Sequence>`.
+- `app/agents/agent5_render/services/remotion_builder.py` gained
+  `_assert_audio_cues_within_bounds()` (mirrors `_assert_timeline_alignment`,
+  2% drift tolerance against `duration_ms`), `_build_music_props()`,
+  `_build_ambience_props()` (always forces `"loop": true`, regardless of
+  the caller's own dict), and `_build_sfx_cues_props()` (returns `None`,
+  never `[]`, when empty/absent). `build_main_props()`/`build_short_props()`
+  both gained optional `music`/`ambience`/`sfx_cues` parameters and thread
+  them into the props JSON with the same omitted-key-when-absent contract
+  `watermark` already established (§11A.4).
+- `app/agents/agent5_render/services/video.py`'s `_process_language()`
+  gained the same three optional parameters and forwards them into both
+  its `build_main_props()`/`build_short_props()` calls. `_process_language()`
+  reads `AudioFile.audio_design["ambience"]` and resolved beat SFX fields;
+  it omits both for chunked long-form renders by design.
+- Runtime proof: `tests/test_audio_design_render_plumbing.py` — real
+  `build_main_props()`/`build_short_props()` calls writing real JSON to a
+  temp `media_path` proving the props keys are emitted/omitted correctly,
+  plus a `_process_language()`-level wiring proof (mirroring
+  `test_channel_watermark.py`'s pattern) that the three parameters really
+  reach the props builders, including a zero-behavior-change regression
+  test for the no-cues-supplied case. `tsc --noEmit` is the Remotion-side
+  verification (§19.1/§19.2 — no live render).
+
+**v1 deterministic SFX-cue planner (Phase 5):**
+
+File:
+
+```text
+app/agents/agent4_visuals/services/audio_design_planner.py
+```
+
+Replaces Phase 4's hand-fed fixture with real, pipeline-driven cues —
+**no AI call** (roadmap §6 Decision 13 / Overengineering flags: a v2
+`call_claude_structured(task="audio_design_planning", ...)` planner is
+explicitly deferred until this v1 output is reviewed and shown
+insufficient; do not build it speculatively):
+
+- `_SFX_PROMPT_TEMPLATES: dict[str, dict[str, str]]` — a fixed Python table
+  keyed by the storyboard's own `motif` -> `beat_intensity` (both already
+  generated and validated fields on every beat, §11.4's `_BEAT_SCHEMA`).
+  Only motifs that represent a genuinely discrete, sound-producing physical
+  event get an entry (`doorway`, `corridor`, `clock`, `phone`, `screen`,
+  `object`) — the rest (face, hands, document, room, etc.) are ambient/
+  background concerns, Phase 6 (Ambience) scope, not this table's job
+  (roadmap §2.3: "a door slam vs. a room tone"). Extend this table, never
+  fork a second one, when a new motif needs a cue.
+- `plan_sfx_prompt(motif, beat_intensity) -> str` — pure lookup, returns
+  `""` (never `None`) for a non-qualifying motif/intensity.
+  `plan_sfx_cues_for_beats(beats) -> list[dict]` — pure, returns new beat
+  dicts (input never mutated) with `sfx_prompt`/`sfx_local_path=""`/
+  `sfx_duration_ms=0` added.
+  `resolve_sfx_cues_for_beats(beats, content_id) -> list[dict]` — calls
+  `generate_sound_effect_cached()` (Phase 3, never `generate_sound_effect()`
+  directly) for every planned-but-pending cue; a single cue's generation
+  failure is caught, logged (`AUDIO_DESIGN_SFX_CUE_FAILED_NONFATAL`), and
+  skipped — it never raises and never touches a sibling cue or language,
+  matching the roadmap's "a cue that fails generation degrades that one
+  cue only" acceptance criterion.
+  `generate_sfx_cues_for_language_beats(content_id, beats) -> list[dict]`
+  is the single gated entrypoint: returns `beats` completely unchanged
+  (same object) unless both `settings.audio_design_enabled` and
+  `settings.audio_design_allow_sfx` are `True` — the same
+  master-switch-plus-per-capability shape every other `audio_design_*`/
+  `image_routing_*` flag already uses; both default `False`, so this is a
+  true no-op today.
+  `extract_resolved_sfx_cues(beats) -> list[dict]` — pure shape transform,
+  resolved beat fields -> the `{"path", "start_ms", "duration_ms",
+  "volume"}` caller-supplied input shape `_build_sfx_cues_props()` (Phase
+  4) accepts; not called from any Agent 5 file yet (see below).
+- Wired into `visual_orchestrator.run_visual_generation()` — the single
+  shared dispatch point every content shape (parent, child-of-parent
+  Short, Solo Short) already funnels through — via a new
+  `_apply_audio_design_sfx_cues(content_id, beats_by_lang, db)` step,
+  called once after whichever of `_run_parent_visuals()` /
+  `_run_child_short_visuals()` / `_run_solo_short_visuals()` has already
+  persisted that content's per-language beats. This folds audio-design
+  planning into Agent 4's existing `GENERATING_VISUALS` window rather than
+  adding a new pipeline status (roadmap §6 Decision 2) — one insertion
+  point covers every content shape, no per-shape duplication. Re-persists
+  via the existing `_save_video_sections()` only for languages the planner
+  actually touched (a no-op call when the master switch is off costs zero
+  extra DB writes).
+- Persistence: `sfx_prompt`/`sfx_local_path`/`sfx_duration_ms` are three
+  new keys in `_beat_extras()`'s `generation_prompt` JSON blob (no
+  migration) — always present with empty/zero defaults (`""`/`""`/`0`)
+  for every beat, matching every other field in that function's
+  always-`.get(key, default)` convention; a real value only appears once a
+  beat qualifies and both flags are enabled. `load_video_sections()` (the
+  shared loader, §7.5) merges them back automatically — no whitelist
+  change needed there.
+- Runtime proof: `tests/test_audio_design_sfx_planner.py` — pure-function
+  unit tests for the table/plan/resolve/gate functions (only the paid
+  `generate_sound_effect_cached()` boundary is ever mocked), plus a
+  full-chain integration test (same `_FakeDb` in-memory `VideoSection`
+  harness as `tests/test_stale_visuals_guard.py`) driving the real
+  `_apply_audio_design_sfx_cues()` -> `_save_video_sections()` ->
+  `load_video_sections()` round trip, and a final proof that
+  `extract_resolved_sfx_cues()` on the reloaded beats produces the exact
+  cue `build_main_props()` (Phase 4) writes into real props JSON. A
+  separate wiring test proves `run_visual_generation()`'s shared dispatch
+  always threads its result through this step (and never calls it for a
+  deferred/failed result, since `beats_by_lang` is empty).
+
+Config flags (`app/config.py`, Phase 1 scope — mirrors `image_routing_*`'s
+master-switch-plus-per-capability shape exactly):
+
+```text
+audio_design_enabled          default False
+audio_design_allow_sfx        default False
+audio_design_allow_ambience   default False
+audio_design_allow_music      default False
+audio_design_sfx_volume       default 0.8
+audio_design_ambience_volume  default 0.5
+audio_design_music_volume     default 0.35
+short_audio_design_allow_sfx       default True
+short_audio_design_allow_ambience  default False
+short_audio_design_allow_music     default True
+short_audio_design_sfx_volume      default 0.9
+short_audio_design_ambience_volume default 0.35
+short_audio_design_music_volume    default 0.30
+```
+
+`audio_design_enabled`/`audio_design_allow_sfx` are now read by Agent 4's
+SFX-cue planner (Phase 5, above) — both still default `False`, so setting
+neither changes any runtime behavior today; an operator must explicitly
+opt in for the planner to do anything beyond returning its input
+unchanged. `audio_design_allow_ambience` is read by Phase 6's deterministic
+section planner; `audio_design_allow_music` gates Phase 7's score planner.
+Phase 9's `short_*` settings apply equally to child and Solo Shorts. They
+default to music + independently planned SFX with ambience disabled; global
+capability flags remain the upper-level gate, so a Short-specific `True`
+never overrides a global `audio_design_allow_* = False`.
+
+Rules:
+
+- Pure/generic like the rest of §7 — no agent-specific orchestration lives
+  in this client module (the planner that IS agent-specific orchestration
+  lives in Agent 4's own package, `audio_design_planner.py` above, not
+  here).
+- Do not add a second ElevenLabs non-speech-audio integration point — every
+  SFX/ambience/music request in the whole codebase must go through
+  `_call_sound_effect()`/`generate_sound_effect()` or the equivalent Music call,
+  the same "one fal.ai integration point"
+  discipline §7.8/§11.5 already enforce for images.
+- Do not add a v2 AI-driven planner. Music and ambience remain deterministic
+  and reuse existing channel/delivery/environment signals.
+- Do not implement the `composition_plan`/precise-duration music path
+  speculatively — see the Phase 7 scope note above.
+- Callers must use `generate_sound_effect_cached()`, not
+  `generate_sound_effect()` directly — `audio_design_planner.py` already
+  follows this; Music callers use `generate_music_cached()`. The cache
+  lifecycle (Phase 3) exists specifically so a planner never issues a
+  redundant paid request for an unchanged prompt/duration/loop
+  combination.
+- Agent 5 may only consume persisted audio-design paths; it must never plan
+  prompts or call ElevenLabs. Keep chunked long-form audio-design disabled
+  until per-chunk slicing is implemented explicitly.
 
 ---
 
@@ -7239,6 +7573,15 @@ Rules:
 - Accepts optional `watermark_path`/`watermark_opacity` (the caller's
   `channel.logo_watermark_path`/`.watermark_opacity`) and emits a
   `"watermark"` props key only when `watermark_path` is non-empty — see §8.9.
+- Accepts optional `music`/`ambience`/`sfx_cues` dicts/list (render-layer
+  plumbing, roadmap Phase 4, §7.9) and emits `"music"`/`"ambience"`/
+  `"sfx_cues"` props keys only when the corresponding argument is
+  non-empty — same "omitted key, never `null`/`[]`" contract as
+  `watermark`. Calls `_assert_audio_cues_within_bounds()` (mirrors
+  `_assert_timeline_alignment`) to fail fast if any `sfx_cues` entry's
+  `start_ms`/`end_ms` falls outside `duration_ms` by more than 2%. No real
+  caller populates these yet — `video.py`'s `_process_language()` only
+  threads them through; a planner does not exist until Phase 5+.
 
 #### `build_short_props`
 
@@ -7263,6 +7606,10 @@ Rules:
 - Accepts optional `watermark_path`/`watermark_opacity` (the caller's
   `channel.logo_watermark_path`/`.watermark_opacity`) and emits a
   `"watermark"` props key only when `watermark_path` is non-empty — see §8.9.
+- Accepts optional `music`/`ambience`/`sfx_cues` dicts/list (render-layer
+  plumbing, roadmap Phase 4, §7.9), same omitted-key contract and
+  `_assert_audio_cues_within_bounds()` bounds check as `build_main_props`
+  above — no real caller populates these yet.
 
 **Part-label suppression for single-part Shorts (Finding E, output_mode
 `shorts_only` roadmap):** `build_short_props()` itself just passes
@@ -8204,6 +8551,8 @@ Rules:
 | `short_part_number`/`short_total_parts` | `NULL`/`NULL` | 1-based index / total parts | `1`/`1` — always exactly one part |
 | Script | long structured script | standalone flat short narration, derived from/grounded in the parent's finished script | standalone flat short narration, written directly from raw source material — no parent script exists to derive from |
 | Audio | own full audio | own short audio | own short audio |
+| Audio design (v1) | Music + ambience + SFX for non-chunked parents; explicitly none when the parent exceeds `chunk_duration_sec` and uses chunked rendering | Inherits the parent music asset at Short volume; ambience inheritance is supported but disabled by the default Short policy; plans SFX independently against child beats | Generates its own music and SFX at Short volumes; ambience is disabled by default; no parent asset exists to inherit |
+| Audio-design policy config | `audio_design_*` capability flags and volumes | `short_audio_design_*` flags and volumes | `short_audio_design_*` flags and volumes |
 | Whisper | parent transcript | child transcript | own transcript |
 | Breakpoints | empty | empty | empty |
 | Bookends/rehooks/bridges | disabled | disabled | disabled |
@@ -8388,6 +8737,45 @@ the parent's cache directory:
 `prompt_hash` is size-aware for portrait requests
 (`image_router.build_cache_key_material()`), so it never collides with the
 parent's own landscape hash for the identical prompt text.
+
+### Audio-design cache (Phase 3, `code_report/elevenlabs_audio_design_roadmap.md`)
+
+Generated SFX/ambience assets (`app.services.elevenlabs_audio_client.generate_sound_effect_cached()`):
+
+```text
+{media_path}/cache/audio_design/{content_id}/{asset_type}/{prompt_hash}.mp3
+```
+
+`{asset_type}` is `sfx`, `ambience`, or `music`. `prompt_hash` incorporates the requested target
+duration and the loop flag (`build_cache_key_material()`, §7.9) so a
+looped ambience request and a non-looped SFX request for identical prompt
+text never collide. Mirrors the Flux cache convention above exactly, one
+directory level deeper for the asset-type split.
+
+**Deliberately distinct from `{media_path}/music/`** (§11A.7) — that path
+is reserved for Phase 15.2's operator-curated, license-tracked static
+music library; this path is for AI-generated, ElevenLabs-sourced assets
+with their own, simpler generate-and-cache lifecycle (roadmap §6 Decision
+4). Never write a generated asset under `{media_path}/music/`, and never
+read a curated library entry from `{media_path}/cache/audio_design/`.
+
+**Real callers as of Phase 7, still off by default** (§7.9): Agent 4's
+SFX-cue planner (`audio_design_planner.py`) calls
+`generate_sound_effect_cached()` for every qualifying beat once an
+operator sets both `settings.audio_design_enabled` and
+`settings.audio_design_allow_sfx` to `True` (both default `False`) — a
+resolved cue's cache-relative path is persisted into
+`VideoSection.generation_prompt` (`sfx_local_path`, no migration). Agent
+5 reads resolved SFX, ambience, and music from persisted rows into real
+Short and non-chunked-long props. Music and ambience metadata live in
+`AudioFile.audio_design`; SFX remains beat-level metadata.
+
+**Commercial-use/licensing posture:** generated Music is enabled only when
+the operator explicitly turns on both audio-design flags. The code does not
+assert that the active ElevenLabs account tier grants commercial use. Before
+enabling Music in production, the operator must verify the current account's
+terms/pricing in ElevenLabs and record that decision operationally; this is
+the unresolved factual account check from roadmap Decision 11.
 
 ### Whisper transcripts
 

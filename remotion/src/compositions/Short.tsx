@@ -9,6 +9,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { AudioDesignTracks } from "../components/AudioDesignTracks";
 import { KaraokeSubtitles } from "../components/KaraokeSubtitles";
 import { MediaSection, transitionDurationFrames } from "../components/MediaSection";
 import { Watermark } from "../components/Watermark";
@@ -42,6 +43,10 @@ export const Short: React.FC<ShortProps> = ({
   subtitles,
   part_label,
   watermark,
+  music,
+  ambience,
+  sfx_cues,
+  audio_mix,
 }) => {
   const { fps } = useVideoConfig();
 
@@ -56,6 +61,7 @@ export const Short: React.FC<ShortProps> = ({
       <Sequence from={0} durationInFrames={mainFrames}>
         <Audio src={staticFile(audio_file)} startFrom={audioStartFrom} />
       </Sequence>
+      <AudioDesignTracks music={music} ambience={ambience} sfxCues={sfx_cues} audioMix={audio_mix} />
 
       {/* Visual sections synced directly to the child short narration */}
       {sections.map((section, idx) => {

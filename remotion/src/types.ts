@@ -92,6 +92,46 @@ export interface WatermarkData {
   corner:     "bottom_right";      // only supported value today
 }
 
+// ── Audio design (Phase 4, code_report/elevenlabs_audio_design_roadmap.md) ────
+// Music/ambience/SFX — optional tracks alongside the narration <Audio>.
+// Phase 4 is render-layer plumbing + a hand-fed-fixture proof-of-concept
+// only: these props are threaded and rendered, but nothing yet populates
+// them from a real planner (that starts at Phase 5+). Phase 8 adds
+// narration-aware volume functions for continuous beds.
+
+export interface MusicData {
+  src:    string;   // relative path, resolved via staticFile()
+  volume: number;   // base gain; Phase 8 ducking multiplies it per frame
+}
+
+export interface AmbienceData {
+  src:    string;   // relative path, resolved via staticFile()
+  volume: number;   // base gain; Phase 8 ducking multiplies it per frame
+  // Always true in practice — ambience beds are <=30s ElevenLabs Sound
+  // Effects clips (CLAUDE.md §7.9) tiled across a longer section via
+  // Remotion-native <Audio loop> (decided, roadmap §6 Decision 9). Kept as
+  // an explicit field (not hardcoded in the component) so a future props
+  // version could disable it without a type change.
+  loop:   boolean;
+  start_ms?: number;
+  duration_ms?: number;
+}
+
+export interface SfxCueData {
+  src:         string;   // relative path, resolved via staticFile()
+  start_ms:    number;   // cue's own start within this composition's timeline
+  duration_ms: number;   // how long the cue plays for
+  volume:      number;   // 0-1, static (no ducking yet — Phase 8)
+}
+
+export interface AudioMixData {
+  speech_ranges: Array<{start_ms: number; end_ms: number}>;
+  duck_multiplier: number;
+  attack_ms: number;
+  release_ms: number;
+  crossfade_ms: number;
+}
+
 // ── Composition props ─────────────────────────────────────────────────────────
 
 // Index signature required by Remotion's CalculateMetadataFunction constraint
@@ -114,6 +154,10 @@ export interface MainVideoProps extends RemotionProps {
   // for the very first chunk, where there is genuinely nothing before it.
   leading_transition?: Transition;
   watermark?: WatermarkData;
+  music?:     MusicData;
+  ambience?:  AmbienceData | AmbienceData[];
+  sfx_cues?:  SfxCueData[];
+  audio_mix?: AudioMixData;
 }
 
 export interface ShortProps extends RemotionProps {
@@ -129,4 +173,8 @@ export interface ShortProps extends RemotionProps {
   part_label:   string;
   total_parts:  number;
   watermark?: WatermarkData;
+  music?:     MusicData;
+  ambience?:  AmbienceData | AmbienceData[];
+  sfx_cues?:  SfxCueData[];
+  audio_mix?: AudioMixData;
 }

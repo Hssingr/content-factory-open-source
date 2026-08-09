@@ -1,0 +1,401 @@
+"""Agent 4 — v1 deterministic SFX-cue planner (roadmap Phase 5,
+`code_report/elevenlabs_audio_design_roadmap.md`).
+
+Ownership: Agent 4 (roadmap §6 Decision 1 — planning+generation lives
+alongside Agent 4's existing visual-planning-and-generation scope, mirrored
+here the same way `app.services.flux_client` is a shared, agent-agnostic
+client Agent 4 already owns the calling side of). Agent 5 stays
+render-only: nothing in this module is imported by `app.agents.agent5_render`.
+
+**v1 only — deterministic, no AI call (roadmap §6 Decision 13 / Overengineering
+flags):** a fixed Python table maps each beat's already-generated
+`motif`/`beat_intensity` (Agent 4's existing storyboard schema, CLAUDE.md
+§11.4) to a Sound Effects prompt template. Only motifs that represent a
+genuinely discrete, sound-producing physical event get an entry — ambient/
+background motifs are `environment`-driven and are Phase 6 (Ambience)
+scope, not this table's job (roadmap §2.3: "a door slam vs. a room tone").
+A v2 AI-driven planner (`call_claude_structured(task="audio_design_planning",
+...)`) is explicitly deferred until this v1 output has been reviewed and
+shown insufficient — do not build it speculatively.
+
+No-op by default: `generate_sfx_cues_for_language_beats()` returns its input
+completely unchanged unless both `settings.audio_design_enabled` and
+`settings.audio_design_allow_sfx` are `True` (both default `False`, Phase 1).
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from app.config import settings
+from app.services.elevenlabs_audio_client import generate_music_cached, generate_sound_effect_cached
+
+logger = logging.getLogger(__name__)
+
+# v1 deterministic motif -> beat_intensity -> SFX prompt template mapping.
+# Extend this table when a new motif needs a discrete SFX cue — never fork a
+# second table. Motifs not listed here (face, hands, photo, exterior, text,
+# reflection, document, room, other) are not sound-producing events in v1
+# and deliberately receive no cue — a documented sparsity, not an omission.
+_SFX_PROMPT_TEMPLATES: dict[str, dict[str, str]] = {
+    "doorway": {
+        "high":   "a heavy door slamming shut abruptly",
+        "medium": "a door opening and closing with a creak",
+        "low":    "a door latch clicking softly shut",
+    },
+    "corridor": {
+        "high":   "urgent footsteps running fast on a hard floor",
+        "medium": "footsteps walking steadily down a hallway",
+        "low":    "a single soft footstep on a wooden floor",
+    },
+    "clock": {
+        "high":   "a clock chiming loudly with tense mechanical ticking",
+        "medium": "a clock ticking steadily in a quiet room",
+        "low":    "a faint, distant clock tick",
+    },
+    "phone": {
+        "high":   "a phone ringing loudly and insistently",
+        "medium": "a phone ringtone, one short burst",
+        "low":    "a muffled phone vibrating on a table",
+    },
+    "screen": {
+        "high":   "a sharp urgent electronic alert beep",
+        "medium": "a soft electronic notification chime",
+        "low":    "a faint electronic hum from a screen",
+    },
+    "object": {
+        "high":   "a heavy object dropping and clattering onto a hard floor",
+        "medium": "an object being set down firmly on a hard surface",
+        "low":    "a soft rustle of paper or cloth",
+    },
+}
+
+# Sound effects play under narration, never over it — a conservative
+# starting relative volume (Phase 8 owns real ducking; this is a static
+# fallback until then, mirroring Decision 12's own "starting default, not
+# locked" framing for the ducking target).
+_DEFAULT_SFX_VOLUME = 0.8
+_DEFAULT_AMBIENCE_VOLUME = 0.5
+_DEFAULT_MUSIC_VOLUME = 0.35
+
+# Existing storyboard environment enum -> restrained, loop-friendly room-tone
+# prompt.  Prompts explicitly exclude foreground events so Phase 5 SFX and
+# Phase 6 ambience do not compete for the same sonic role.
+_AMBIENCE_PROMPTS: dict[str, str] = {
+    "underwater": "subtle underwater ambience, muted currents and distant bubbles, no music, no foreground events",
+    "indoor_office": "quiet office room tone, soft ventilation and distant activity, no voices, no music",
+    "forest_nature": "subtle forest ambience, light wind through leaves and distant birds, no music",
+    "urban_street": "distant city street ambience, restrained traffic wash and footsteps, no horns, no music",
+    "laboratory": "quiet laboratory ambience, soft ventilation and low equipment hum, no alarms, no music",
+    "domestic_interior": "quiet residential room tone, subtle house creaks and distant air movement, no voices, no music",
+    "industrial": "restrained industrial ambience, low machinery rumble and ventilation, no alarms, no music",
+    "outdoor_rural": "open rural ambience, gentle wind and distant natural sounds, no music",
+    "medical": "quiet clinical room tone, soft ventilation and distant equipment hum, no alarms, no music",
+    "school": "quiet school interior ambience, distant muffled activity and room tone, no voices, no music",
+    "vehicle": "steady vehicle interior ambience, low engine and road noise, no horns, no music",
+    "other": "subtle neutral atmospheric room tone, no voices, no music, no foreground events",
+}
+
+
+def _section_environment(section: dict, beats: list[dict]) -> str:
+    """Return the dominant beat environment within a real section window."""
+    start, end = int(section.get("start_ms", 0)), int(section.get("end_ms", 0))
+    counts: dict[str, int] = {}
+    for beat in beats:
+        overlap = min(end, int(beat.get("audio_end_ms", 0))) - max(start, int(beat.get("audio_start_ms", 0)))
+        if overlap > 0:
+            env = str(beat.get("environment") or "other")
+            counts[env] = counts.get(env, 0) + overlap
+    return max(counts, key=counts.get) if counts else "other"
+
+
+def plan_ambience_for_sections(section_boundaries: list[dict], beats: list[dict]) -> list[dict]:
+    """Pure deterministic section-level ambience plan using real TTS spans."""
+    planned = []
+    for section in section_boundaries or []:
+        start, end = int(section.get("start_ms", 0)), int(section.get("end_ms", 0))
+        if end <= start:
+            continue
+        environment = _section_environment(section, beats)
+        planned.append({
+            "section_type": section.get("section_type", "body"),
+            "section_index": section.get("section_index"),
+            "start_ms": start,
+            "end_ms": end,
+            "environment": environment,
+            "prompt": _AMBIENCE_PROMPTS.get(environment, _AMBIENCE_PROMPTS["other"]),
+            "local_path": "",
+            "duration_ms": 0,
+            "volume": _DEFAULT_AMBIENCE_VOLUME,
+            "loop": True,
+        })
+    return planned
+
+
+def generate_ambience_for_sections(
+    content_id: uuid.UUID,
+    section_boundaries: list[dict] | None,
+    beats: list[dict],
+    *,
+    inherited: list[dict] | None = None,
+    is_short_episode: bool = False,
+) -> list[dict]:
+    """Plan and resolve ambience, failing open per section.
+
+    Child content may pass its parent's assignments. Matching section
+    type/index reuses the cached parent asset while retaining the child's own
+    real section timing; unmatched sections generate normally.
+    """
+    allowed = settings.audio_design_allow_ambience and (
+        not is_short_episode or settings.short_audio_design_allow_ambience
+    )
+    if not (settings.audio_design_enabled and allowed):
+        return []
+    planned = plan_ambience_for_sections(section_boundaries or [], beats)
+    inherited_by_key = {
+        (item.get("section_type"), item.get("section_index")): item
+        for item in (inherited or []) if item.get("local_path")
+    }
+    for item in planned:
+        item["volume"] = (
+            settings.short_audio_design_ambience_volume
+            if is_short_episode else settings.audio_design_ambience_volume
+        )
+        parent_item = inherited_by_key.get((item["section_type"], item["section_index"]))
+        if parent_item:
+            item.update({
+                "prompt": parent_item.get("prompt", item["prompt"]),
+                "environment": parent_item.get("environment", item["environment"]),
+                "local_path": parent_item["local_path"],
+                "duration_ms": int(parent_item.get("duration_ms", 0)),
+            })
+            continue
+        try:
+            path, measured_ms = generate_sound_effect_cached(
+                item["prompt"], str(content_id), asset_type="ambience",
+                duration_seconds=30.0,
+                cache_key_extra=f"section={item['section_type']}:{item['section_index']}",
+                unit_label="ambience",
+            )
+            item["local_path"], item["duration_ms"] = path, measured_ms
+        except Exception as exc:
+            logger.warning(
+                "AUDIO_DESIGN_AMBIENCE_FAILED_NONFATAL content_id=%s section=%s:%s error=%s",
+                content_id, item["section_type"], item["section_index"], exc,
+            )
+    return [item for item in planned if item["local_path"]]
+
+
+def _section_delivery_mood(section: dict, position: int, total: int) -> str:
+    """Reuse Agent 3's deterministic delivery signal without a second taxonomy."""
+    section_type = str(section.get("section_type") or "body")
+    if section_type == "intro":
+        return "curious, restrained opening"
+    if section_type == "outro":
+        return "somber, reflective ending"
+    index = section.get("section_index")
+    if index is not None and int(index) <= 2:
+        return "tense, gradual buildup"
+    if total and position >= total - 2:
+        return "tense, urgent climax"
+    return "tense, forward-moving suspense"
+
+
+def build_music_prompt(
+    section_boundaries: list[dict] | None,
+    *,
+    channel_niche: str = "",
+    channel_tone: str = "",
+) -> str:
+    """Pure deterministic per-content score prompt from existing signals."""
+    sections = section_boundaries or []
+    moods = []
+    for position, section in enumerate(sections):
+        mood = _section_delivery_mood(section, position, len(sections))
+        if not moods or moods[-1] != mood:
+            moods.append(mood)
+    arc = " -> ".join(moods) if moods else "tense, restrained narrative underscore"
+    context = ", ".join(x.strip() for x in (channel_niche, channel_tone) if x and x.strip())
+    return (
+        "Instrumental cinematic background score for spoken narration. "
+        f"Content context: {context or 'narrative documentary storytelling'}. "
+        f"Emotional arc: {arc}. No vocals, no spoken words, no abrupt ending, "
+        "subtle arrangement that stays beneath dialogue."
+    )
+
+
+def generate_music_for_content(
+    content_id: uuid.UUID,
+    duration_ms: int,
+    section_boundaries: list[dict] | None,
+    *,
+    channel_niche: str = "",
+    channel_tone: str = "",
+    inherited: dict | None = None,
+    is_short_episode: bool = False,
+) -> dict | None:
+    """Resolve one per-content instrumental score, failing open.
+
+    Child-of-parent Shorts reuse the parent's persisted score. Other content
+    uses prompt-only composition with best-effort duration, which is always
+    independently measured by the shared client.
+    """
+    allowed = settings.audio_design_allow_music and (
+        not is_short_episode or settings.short_audio_design_allow_music
+    )
+    if not (settings.audio_design_enabled and allowed):
+        return None
+    if inherited and inherited.get("local_path"):
+        result = dict(inherited)
+        if is_short_episode:
+            result["volume"] = settings.short_audio_design_music_volume
+        return result
+    if duration_ms <= 0:
+        return None
+    prompt = build_music_prompt(
+        section_boundaries, channel_niche=channel_niche, channel_tone=channel_tone,
+    )
+    try:
+        path, measured_ms = generate_music_cached(
+            prompt, str(content_id), music_length_ms=duration_ms,
+            force_instrumental=True,
+        )
+    except Exception as exc:
+        logger.warning("AUDIO_DESIGN_MUSIC_FAILED_NONFATAL content_id=%s error=%s", content_id, exc)
+        return None
+    return {
+        "prompt": prompt,
+        "local_path": path,
+        "requested_duration_ms": duration_ms,
+        "duration_ms": measured_ms,
+        "volume": (
+            settings.short_audio_design_music_volume
+            if is_short_episode else settings.audio_design_music_volume
+        ),
+        "force_instrumental": True,
+    }
+
+
+def plan_sfx_prompt(motif: str, beat_intensity: str) -> str:
+    """Pure v1 deterministic lookup: motif + beat_intensity -> SFX prompt.
+
+    Returns ``""`` (never ``None``) when the motif has no discrete-sound
+    mapping in v1's table or the intensity value is unrecognized. No
+    network, no AI call, no randomness — the same value in, same value out
+    every time.
+    """
+    tier = _SFX_PROMPT_TEMPLATES.get(motif or "")
+    if not tier:
+        return ""
+    return tier.get(beat_intensity or "medium", "")
+
+
+def plan_sfx_cues_for_beats(beats: list[dict]) -> list[dict]:
+    """Plan (never generate) an SFX cue for every qualifying beat.
+
+    Returns new beat dicts (the input list/dicts are never mutated) with
+    ``sfx_prompt``/``sfx_local_path``/``sfx_duration_ms`` keys added.
+    ``sfx_local_path`` is left pending (``""``) for every beat —
+    `resolve_sfx_cues_for_beats()` below is what actually calls the
+    ElevenLabs client via the Phase 3 cache.
+    """
+    planned: list[dict] = []
+    for beat in beats:
+        new_beat = dict(beat)
+        new_beat["sfx_prompt"] = plan_sfx_prompt(
+            new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+        )
+        new_beat.setdefault("sfx_local_path", "")
+        new_beat.setdefault("sfx_duration_ms", 0)
+        planned.append(new_beat)
+    return planned
+
+
+def resolve_sfx_cues_for_beats(beats: list[dict], content_id: uuid.UUID) -> list[dict]:
+    """Resolve every planned (pending) SFX cue via the Phase 3 cached client.
+
+    Mutates and returns the same list of dicts in place. A single cue's
+    generation failure is caught, logged, and skipped (``sfx_local_path``
+    stays ``""`` — pending/absent) — it never raises and never touches any
+    other beat, matching the roadmap's "a cue that fails generation
+    degrades that one cue only" acceptance criterion.
+    """
+    for beat in beats:
+        prompt = beat.get("sfx_prompt", "")
+        if not prompt or beat.get("sfx_local_path"):
+            continue
+        beat_order = beat.get("section_order", beat.get("beat_order"))
+        try:
+            local_path, duration_ms = generate_sound_effect_cached(
+                prompt, str(content_id), asset_type="sfx",
+            )
+        except Exception as exc:
+            logger.warning(
+                "AUDIO_DESIGN_SFX_CUE_FAILED_NONFATAL content_id=%s beat_order=%s "
+                "prompt=%s error=%s",
+                content_id, beat_order, prompt, exc,
+            )
+            continue
+        beat["sfx_local_path"] = local_path
+        beat["sfx_duration_ms"] = duration_ms
+        logger.info(
+            "AUDIO_DESIGN_SFX_CUE_RESOLVED content_id=%s beat_order=%s prompt=%s "
+            "path=%s duration_ms=%d",
+            content_id, beat_order, prompt, local_path, duration_ms,
+        )
+    return beats
+
+
+def generate_sfx_cues_for_language_beats(
+    content_id: uuid.UUID, beats: list[dict], *, is_short_episode: bool = False,
+) -> list[dict]:
+    """Single entrypoint: plan + resolve SFX cues for one language's beats.
+
+    No-op — returns ``beats`` completely unchanged (the same object, not a
+    copy) — unless both ``settings.audio_design_enabled`` and
+    ``settings.audio_design_allow_sfx`` are ``True``. This is the
+    master-switch-plus-per-capability gating shape every other
+    `audio_design_*`/`image_routing_*` flag in this codebase already uses
+    (CLAUDE.md §11.5). Callers (Agent 4's visual orchestrator) own
+    re-persisting the returned beats — this function performs no DB I/O.
+    """
+    allowed = settings.audio_design_allow_sfx and (
+        not is_short_episode or settings.short_audio_design_allow_sfx
+    )
+    if not (settings.audio_design_enabled and allowed):
+        return beats
+    planned = plan_sfx_cues_for_beats(beats)
+    return resolve_sfx_cues_for_beats(planned, content_id)
+
+
+def extract_resolved_sfx_cues(
+    beats: list[dict], *, default_volume: float = _DEFAULT_SFX_VOLUME,
+) -> list[dict]:
+    """Pure shape transform: resolved beat SFX fields -> caller-supplied `sfx_cues` input list.
+
+    Returns ``[]`` when no beat has a resolved (non-pending) ``sfx_local_path``.
+    Produces exactly the ``{"path", "start_ms", "duration_ms", "volume"}``
+    shape `app.agents.agent5_render.services.remotion_builder`'s
+    `_build_sfx_cues_props()` (Phase 4, CLAUDE.md §7.9) accepts as its
+    caller-supplied input — mirroring `_build_music_props()`/
+    `_build_ambience_props()`'s own ``"path"``-keyed input contract, which
+    `_build_sfx_cues_props()` itself converts to the ``"src"``-keyed props
+    JSON shape. Proving a cue this planner persists reaches that function
+    correctly is this phase's own runtime-proof requirement. Not called
+    from any Agent 5 file in this phase — real render-time wiring is a
+    later phase's scope (Phase 5's own "Existing files affected" list is
+    Agent-4-side only).
+    """
+    cues: list[dict] = []
+    for beat in beats:
+        local_path = beat.get("sfx_local_path", "")
+        if not local_path:
+            continue
+        cues.append({
+            "path":        local_path,
+            "start_ms":    beat.get("audio_start_ms", 0),
+            "duration_ms": beat.get("sfx_duration_ms", 0),
+            "volume":      default_volume,
+        })
+    return cues

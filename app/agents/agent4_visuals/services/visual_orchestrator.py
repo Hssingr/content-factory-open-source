@@ -35,6 +35,7 @@ import uuid
 
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import AudioFile, Channel, ChannelConfig, Content, Script, VideoSection
 from app.agents.agent4_visuals.subagents.storyboard import (
     split_into_beats, remap_beats_for_short, generate_pending_beat_images,
@@ -42,6 +43,11 @@ from app.agents.agent4_visuals.subagents.storyboard import (
 )
 from app.agents.agent4_visuals.subagents.storyboard_validator import (
     validate_storyboard, repair_duplicate_flux_prompts,
+)
+from app.agents.agent4_visuals.services.audio_design_planner import (
+    generate_ambience_for_sections,
+    generate_music_for_content,
+    generate_sfx_cues_for_language_beats,
 )
 from app.agents.agent4_visuals.services.flux_generator import (
     CANONICAL_CHARACTER_DESCRIPTOR_KEY,
@@ -170,28 +176,188 @@ def run_visual_generation(
     # Short reaching this dispatch is therefore a NEW, distinct branch, not a
     # variant of the existing child-short path.
     if is_short_episode and parent_content_id:
-        return _run_child_short_visuals(
+        result = _run_child_short_visuals(
             content, channel, scripts_by_lang, audio_by_lang, db,
             visual_style=visual_style, image_style=image_style,
         )
-
-    if is_short_episode and not parent_content_id:
-        return _run_solo_short_visuals(
+    elif is_short_episode and not parent_content_id:
+        result = _run_solo_short_visuals(
             content, channel, scripts_by_lang, audio_by_lang, db,
             visual_style=visual_style, image_style=image_style,
         )
+    else:
+        result = _run_parent_visuals(
+            content_id=content_id,
+            content=content,
+            scripts_by_lang=scripts_by_lang,
+            audio_by_lang=audio_by_lang,
+            channel=channel,
+            script_format=script_format,
+            allow_legacy_fallback=allow_legacy_fallback,
+            db=db,
+            visual_style=visual_style,
+            image_style=image_style,
+        )
 
-    return _run_parent_visuals(
-        content_id=content_id,
-        content=content,
-        scripts_by_lang=scripts_by_lang,
-        audio_by_lang=audio_by_lang,
-        channel=channel,
-        script_format=script_format,
-        allow_legacy_fallback=allow_legacy_fallback,
-        db=db,
-        visual_style=visual_style,
-        image_style=image_style,
+    if result.get("beats_by_lang"):
+        result["beats_by_lang"] = _apply_audio_design_sfx_cues(
+            content_id, result["beats_by_lang"], db,
+            is_short_episode=is_short_episode,
+            audio_by_lang=audio_by_lang,
+        )
+        _apply_audio_design_ambience(content, audio_by_lang, result["beats_by_lang"], db)
+        _apply_audio_design_music(content, channel, audio_by_lang, db)
+
+    return result
+
+
+def _apply_audio_design_music(
+    content: Content,
+    channel: Channel,
+    audio_by_lang: dict[str, AudioFile],
+    db: Session,
+) -> None:
+    """Generate/persist a per-language score; children reuse their parent."""
+    parent_id = getattr(content, "parent_content_id", None)
+    changed = False
+    for language, audio in audio_by_lang.items():
+        if _is_unsupported_chunked_audio_design(content, audio):
+            logger.info(
+                "AUDIO_DESIGN_SKIPPED_CHUNKED_LONG content_id=%s language=%s asset_type=music duration_ms=%d",
+                content.id, language, audio.duration_ms,
+            )
+            continue
+        inherited = None
+        if parent_id:
+            parent_audio = db.query(AudioFile).filter(
+                AudioFile.content_id == parent_id, AudioFile.language == language,
+            ).first()
+            inherited = ((getattr(parent_audio, "audio_design", None) or {}).get("music") if parent_audio else None)
+        music = generate_music_for_content(
+            content.id, audio.duration_ms, audio.section_boundaries,
+            channel_niche=getattr(channel, "niche", "") or "",
+            channel_tone=getattr(channel, "tone", "") or "",
+            inherited=inherited,
+            is_short_episode=bool(getattr(content, "is_short_episode", False)),
+        )
+        if not music:
+            continue
+        design = dict(getattr(audio, "audio_design", None) or {})
+        design["music"] = music
+        audio.audio_design = design
+        changed = True
+        logger.info(
+            "AUDIO_DESIGN_MUSIC_PERSISTED content_id=%s language=%s path=%s inherited=%s",
+            content.id, language, music.get("local_path"), bool(inherited),
+        )
+    if changed:
+        db.commit()
+
+
+def _apply_audio_design_ambience(
+    content: Content,
+    audio_by_lang: dict[str, AudioFile],
+    beats_by_lang: dict[str, list[dict]],
+    db: Session,
+) -> None:
+    """Generate/persist one loopable ambience assignment per real section.
+
+    Child-of-parent Shorts reuse matching parent assignments; Solo Shorts and
+    parents plan independently. The planner owns feature gating and per-section
+    fail-open behavior, so ambience can never block visual readiness.
+    """
+    parent_id = getattr(content, "parent_content_id", None)
+    changed = False
+    for language, beats in beats_by_lang.items():
+        audio = audio_by_lang.get(language)
+        if not audio:
+            continue
+        if _is_unsupported_chunked_audio_design(content, audio):
+            logger.info(
+                "AUDIO_DESIGN_SKIPPED_CHUNKED_LONG content_id=%s language=%s asset_type=ambience duration_ms=%d",
+                content.id, language, audio.duration_ms,
+            )
+            continue
+        inherited: list[dict] = []
+        if parent_id:
+            parent_audio = db.query(AudioFile).filter(
+                AudioFile.content_id == parent_id,
+                AudioFile.language == language,
+            ).first()
+            inherited = (((getattr(parent_audio, "audio_design", None) or {}).get("ambience", [])) if parent_audio else [])
+        ambience = generate_ambience_for_sections(
+            content.id, audio.section_boundaries, beats, inherited=inherited,
+            is_short_episode=bool(getattr(content, "is_short_episode", False)),
+        )
+        if not ambience:
+            continue
+        design = dict(getattr(audio, "audio_design", None) or {})
+        design["ambience"] = ambience
+        audio.audio_design = design
+        changed = True
+        logger.info(
+            "AUDIO_DESIGN_AMBIENCE_PERSISTED content_id=%s language=%s sections=%d inherited=%s",
+            content.id, language, len(ambience), bool(inherited),
+        )
+    if changed:
+        db.commit()
+
+
+def _apply_audio_design_sfx_cues(
+    content_id: uuid.UUID,
+    beats_by_lang: dict[str, list[dict]],
+    db: Session,
+    *,
+    is_short_episode: bool = False,
+    audio_by_lang: dict[str, AudioFile] | None = None,
+) -> dict[str, list[dict]]:
+    """Agent 4 v1 SFX-cue post-processing step (roadmap Phase 5, §7.9/§13).
+
+    Runs once, after whichever of `_run_parent_visuals()` /
+    `_run_child_short_visuals()` / `_run_solo_short_visuals()` already
+    persisted this content's per-language beats — folding audio-design
+    planning into Agent 4's existing `GENERATING_VISUALS` window rather than
+    adding a new pipeline status (roadmap §6 Decision 2). No-op (returns
+    `beats_by_lang` completely unchanged) unless both
+    `settings.audio_design_enabled` and `settings.audio_design_allow_sfx`
+    are `True` — `generate_sfx_cues_for_language_beats()` itself enforces
+    that gate, so this loop costs nothing extra to check first.
+
+    A single cue's generation failure never reaches this function as an
+    exception — `resolve_sfx_cues_for_beats()` already catches per-cue and
+    logs `AUDIO_DESIGN_SFX_CUE_FAILED_NONFATAL`; that beat's
+    `sfx_local_path` simply stays pending (``""``) and the language's other
+    beats, and every other language, are unaffected.
+    """
+    updated: dict[str, list[dict]] = {}
+    for language, beats in beats_by_lang.items():
+        audio = (audio_by_lang or {}).get(language)
+        if audio is not None and not is_short_episode and (
+            settings.chunked_render_enabled
+            and audio.duration_ms > settings.chunk_duration_sec * 1000
+        ):
+            logger.info(
+                "AUDIO_DESIGN_SKIPPED_CHUNKED_LONG content_id=%s language=%s asset_type=sfx duration_ms=%d",
+                content_id, language, audio.duration_ms,
+            )
+            updated[language] = beats
+            continue
+        planned = generate_sfx_cues_for_language_beats(
+            content_id, beats, is_short_episode=is_short_episode,
+        )
+        if planned is not beats:
+            _save_video_sections(content_id, language, planned, db)
+            db.commit()
+        updated[language] = planned
+    return updated
+
+
+def _is_unsupported_chunked_audio_design(content: Content, audio: AudioFile) -> bool:
+    """Phase 9 v1 boundary: chunked parents receive no audio-design assets."""
+    return bool(
+        not getattr(content, "is_short_episode", False)
+        and settings.chunked_render_enabled
+        and audio.duration_ms > settings.chunk_duration_sec * 1000
     )
 
 
@@ -1700,4 +1866,13 @@ def _beat_extras(s: dict) -> dict:
         # _check_audio_duration_staleness().
         "source_audio_duration_ms": s.get("source_audio_duration_ms", 0),
         CANONICAL_CHARACTER_DESCRIPTOR_KEY: s.get(CANONICAL_CHARACTER_DESCRIPTOR_KEY, []),
+        # Audio-design v1 SFX-cue planner (roadmap Phase 5, §7.9/§13) — empty
+        # defaults for every beat when the feature is off (default) or the
+        # beat's motif has no v1 template; a real prompt/path/duration only
+        # when audio_design_enabled + audio_design_allow_sfx are both True
+        # and the beat qualified. See app.agents.agent4_visuals.services.
+        # audio_design_planner.
+        "sfx_prompt":       s.get("sfx_prompt", ""),
+        "sfx_local_path":   s.get("sfx_local_path", ""),
+        "sfx_duration_ms":  s.get("sfx_duration_ms", 0),
     }

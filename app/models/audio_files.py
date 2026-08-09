@@ -31,5 +31,10 @@ class AudioFile(Base):
     # ElevenLabs char-limit chunking) — Agent 4 falls back to whole-video
     # proportional stretch in that case.
     section_boundaries: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # Section-level generated ambience/music assignments.  Kept as JSONB so
+    # audio-design metadata can evolve without a table per provider feature.
+    # Phase 6 currently writes {"ambience": [{prompt, local_path,
+    # start_ms, end_ms, duration_ms, ...}]}; Phase 7 may add "music".
+    audio_design: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     content: Mapped["Content"] = relationship("Content", back_populates="audio_files")

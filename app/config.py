@@ -278,5 +278,29 @@ class Settings(BaseSettings):
     # confirmed, mirrors the TODO brief's original suggestion.
     metadata_auto_approve_seconds: int = 3600
 
+    # Phase 1 of code_report/elevenlabs_audio_design_roadmap.md — audio-design
+    # (music/ambience/SFX) feature-flag surface. Mirrors the image_routing_*
+    # shape above: a master switch plus one switch per capability, everything
+    # defaulting off until an operator opts in. Nothing in the pipeline reads
+    # these yet — Phase 1 is foundation only (this config plus a standalone,
+    # uncalled client module, app/services/elevenlabs_audio_client.py).
+    audio_design_enabled: bool = False
+    audio_design_allow_sfx: bool = False
+    audio_design_allow_ambience: bool = False
+    audio_design_allow_music: bool = False
+    audio_design_sfx_volume: float = 0.8
+    audio_design_ambience_volume: float = 0.5
+    audio_design_music_volume: float = 0.35
+
+    # Phase 9: explicit Short policy. Child and Solo Shorts both use these;
+    # ambience defaults off to avoid crowding the denser short-form mix,
+    # while music and sparse foreground SFX remain available.
+    short_audio_design_allow_sfx: bool = True
+    short_audio_design_allow_ambience: bool = False
+    short_audio_design_allow_music: bool = True
+    short_audio_design_sfx_volume: float = 0.9
+    short_audio_design_ambience_volume: float = 0.35
+    short_audio_design_music_volume: float = 0.30
+
 
 settings = Settings()

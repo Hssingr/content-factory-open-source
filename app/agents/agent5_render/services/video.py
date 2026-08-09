@@ -324,6 +324,9 @@ def _process_language(
     short_order: int | None = None,
     short_total_parts: int | None = None,
     proper_nouns: list[str] | None = None,
+    music: dict | None = None,
+    ambience: dict | list[dict] | None = None,
+    sfx_cues: list[dict] | None = None,
 ) -> bool:
     """Run the render pipeline for one language using pre-generated beat images.
 
@@ -344,6 +347,15 @@ def _process_language(
         is_short_episode: True for Standalone short architecture child short episode Content rows.
         short_order:      0-based short index (``short_part_number - 1``).
         short_total_parts: Total number of parts in the series.
+        music, ambience, sfx_cues: Optional already-resolved audio-design cue
+            data, threaded straight into `remotion_builder.build_main_props()`/
+            `build_short_props()` — see those functions' docstrings for the
+            exact dict shape. Phase 4 of
+            `code_report/elevenlabs_audio_design_roadmap.md`: render-layer
+            plumbing only. Nothing in this module generates or plans this
+            data (Agent 5 stays a pure render-only consumer, CLAUDE.md
+            §11A.1) — no caller in this file supplies it yet; a real planner
+            starts populating it at Phase 5+ (Agent 4 scope).
 
     Returns:
         True on success, False on any critical failure.
@@ -358,6 +370,58 @@ def _process_language(
     watermark_opacity = (
         _channel_opacity if _channel_opacity is not None else settings.channel_watermark_opacity
     )
+
+    # Agent 5 only consumes persisted Agent 4 output. v1 deliberately omits
+    # ambience/SFX from chunked long-form renders until per-chunk track slicing
+    # is implemented (roadmap Decision 8); Shorts and non-chunked parents are
+    # fully wired here.
+    is_chunked_main = (
+        not is_short_episode and settings.chunked_render_enabled
+        and audio.duration_ms > settings.chunk_duration_sec * 1000
+    )
+    music_allowed = settings.audio_design_allow_music and (
+        not is_short_episode or settings.short_audio_design_allow_music
+    )
+    ambience_allowed = settings.audio_design_allow_ambience and (
+        not is_short_episode or settings.short_audio_design_allow_ambience
+    )
+    sfx_allowed = settings.audio_design_allow_sfx and (
+        not is_short_episode or settings.short_audio_design_allow_sfx
+    )
+    if music is None and not is_chunked_main and settings.audio_design_enabled and music_allowed:
+        persisted_music = (getattr(audio, "audio_design", None) or {}).get("music") or None
+        if persisted_music:
+            music = dict(persisted_music)
+            music["volume"] = (
+                settings.short_audio_design_music_volume
+                if is_short_episode else settings.audio_design_music_volume
+            )
+    if ambience is None and not is_chunked_main and settings.audio_design_enabled and ambience_allowed:
+        persisted_ambience = (getattr(audio, "audio_design", None) or {}).get("ambience") or None
+        if persisted_ambience:
+            ambience = [
+                {
+                    **item,
+                    "volume": (
+                        settings.short_audio_design_ambience_volume
+                        if is_short_episode else settings.audio_design_ambience_volume
+                    ),
+                }
+                for item in persisted_ambience
+            ]
+    if sfx_cues is None and not is_chunked_main and settings.audio_design_enabled and sfx_allowed:
+        sfx_cues = [
+            {
+                "path": beat["sfx_local_path"],
+                "start_ms": int(beat.get("audio_start_ms", 0)),
+                "duration_ms": int(beat.get("sfx_duration_ms", 0)),
+                "volume": (
+                    settings.short_audio_design_sfx_volume
+                    if is_short_episode else settings.audio_design_sfx_volume
+                ),
+            }
+            for beat in beats if beat.get("sfx_local_path") and int(beat.get("sfx_duration_ms", 0)) > 0
+        ] or None
 
     logger.info(
         "Agent5 [RENDER_START] language=%s content=%s "
@@ -380,7 +444,22 @@ def _process_language(
     else:
         existing_props_file = props_dir / f"{cid_str}_{language}_main.json"
 
-    if existing_props_file.exists() and not _props_are_stale(
+    audio_design_props_stale = False
+    if existing_props_file.exists():
+        try:
+            existing_payload = json.loads(existing_props_file.read_text(encoding="utf-8"))
+            if is_chunked_main:
+                audio_design_props_stale = any(
+                    existing_payload.get(key) for key in ("music", "ambience", "sfx_cues")
+                )
+            else:
+                audio_design_props_stale = bool(music) != bool(existing_payload.get("music")) \
+                    or bool(ambience) != bool(existing_payload.get("ambience")) \
+                    or bool(sfx_cues) != bool(existing_payload.get("sfx_cues")) \
+                    or (bool(music or ambience) and not bool(existing_payload.get("audio_mix")))
+        except (OSError, ValueError, TypeError):
+            audio_design_props_stale = True
+    if existing_props_file.exists() and not audio_design_props_stale and not _props_are_stale(
         existing_props_file, beats, audio.duration_ms,
     ):
         logger.info("Props found on disk for language=%s — skipping to render", language)
@@ -468,6 +547,10 @@ def _process_language(
             karaoke_subtitles=karaoke_subs,
             watermark_path=getattr(channel, "logo_watermark_path", None),
             watermark_opacity=watermark_opacity,
+            music=music,
+            ambience=ambience,
+            sfx_cues=sfx_cues,
+            whisper_words=audio.whisper_transcript or [],
         )
     else:
         # Parent content — MainVideo.tsx (16:9, 1920×1080)
@@ -488,6 +571,10 @@ def _process_language(
             karaoke_subtitles=karaoke_subs,
             watermark_path=getattr(channel, "logo_watermark_path", None),
             watermark_opacity=watermark_opacity,
+            music=music,
+            ambience=ambience,
+            sfx_cues=sfx_cues,
+            whisper_words=audio.whisper_transcript or [],
         )
 
     # ── PRE_RENDER_ASSET_AUDIT — local images only ────────────────────────────
@@ -1057,5 +1144,3 @@ def _run_renders(
         language, content_id,
         "chunked" if use_chunked else "single",
     )
-
-

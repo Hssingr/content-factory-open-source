@@ -6,7 +6,9 @@ Even if a bad anchor slips past BOTH the hint proximity window
 single image beyond ``settings.parent_visual_max_hold_ms`` (9 s default).
 The cap is applied in ``split_into_beats()`` by advancing the next existing
 beat — never by creating beats or touching audio/subtitle timing — via the
-same shared core the child Short path already uses at its tighter 6 s ceiling.
+same shared core the child Short path already uses at its tighter 3 s ceiling
+(plus an even tighter hook-window ceiling for the first few seconds of any
+short-form render — see the hook-window tests below).
 
 The runtime test drives the REAL ``split_into_beats`` chain (segment split →
 hint hardening → merge → timestamp mapping with the new guards →
@@ -103,14 +105,56 @@ class TestSharedHoldCapCore(unittest.TestCase):
         )
 
     def test_child_wrapper_keeps_short_log_and_default_cap(self):
+        # Section starts after the hook window so only the general cap applies
+        # here — the hook-window cap is covered by its own tests below.
+        hook_window = settings.short_visual_hook_window_ms
+        sections = [
+            _section(0, hook_window, hook_window + 7_000),
+            _section(1, hook_window + 7_000, hook_window + 10_000),
+        ]
+        with self.assertLogs(
+            "app.agents.agent4_visuals.subagents.storyboard", level=logging.INFO
+        ) as logs:
+            capped = _apply_short_visual_hold_cap(sections)
+        # Default Short cap (3 s from settings) applied under the SHORT log name.
+        self.assertEqual(
+            capped[0]["audio_end_ms"] - capped[0]["audio_start_ms"],
+            settings.short_visual_max_hold_ms,
+        )
+        self.assertTrue(any("SHORT_VISUAL_HOLD_CAP_APPLIED" in m for m in logs.output))
+
+    def test_child_wrapper_hook_window_uses_tighter_cap(self):
+        # A beat starting inside the hook window is capped at
+        # short_visual_hook_max_hold_ms, not the general short_visual_max_hold_ms.
         sections = [_section(0, 0, 7_000), _section(1, 7_000, 10_000)]
         with self.assertLogs(
             "app.agents.agent4_visuals.subagents.storyboard", level=logging.INFO
         ) as logs:
             capped = _apply_short_visual_hold_cap(sections)
-        # Default Short cap (6 s from settings) applied under the SHORT log name.
-        self.assertEqual(capped[0]["audio_end_ms"], settings.short_visual_max_hold_ms)
+        self.assertEqual(capped[0]["audio_end_ms"], settings.short_visual_hook_max_hold_ms)
+        self.assertEqual(capped[1]["audio_start_ms"], settings.short_visual_hook_max_hold_ms)
         self.assertTrue(any("SHORT_VISUAL_HOLD_CAP_APPLIED" in m for m in logs.output))
+
+    def test_hook_window_never_applies_to_parent_path(self):
+        # hook_window_ms defaults to 0 for the parent path — a beat starting
+        # at ms=0 must still be capped only by the general parent cap.
+        sections = [_section(0, 0, 15_000), _section(1, 15_000, 20_000)]
+        capped = _apply_visual_hold_cap(
+            sections, max_hold_ms=9_000, log_prefix="PARENT_VISUAL_HOLD_CAP",
+        )
+        self.assertEqual(capped[0]["audio_end_ms"], 9_000)
+
+    def test_hook_window_disabled_when_hook_hold_ms_is_none(self):
+        sections = [_section(0, 0, 5_000), _section(1, 5_000, 8_000)]
+        capped = _apply_visual_hold_cap(
+            sections,
+            max_hold_ms=3_000,
+            log_prefix="SHORT_VISUAL_HOLD_CAP",
+            hook_window_ms=3_000,
+            hook_hold_ms=None,
+        )
+        # No hook cap configured -> general cap applies even inside the window.
+        self.assertEqual(capped[0]["audio_end_ms"], 3_000)
 
     def test_constant_reads_settings(self):
         self.assertEqual(_PARENT_VISUAL_MAX_HOLD_MS, settings.parent_visual_max_hold_ms)

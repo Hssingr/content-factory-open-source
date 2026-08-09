@@ -4547,6 +4547,70 @@ Rules:
   which `_remap_beats_timing()` already treats as "no data available" and
   falls back to whole-video stretch for, no regeneration forced.
 
+#### TikTok short-native narration pacing (2026-08-09 operator pacing pass)
+
+A real production review found Short narration (both Solo Shorts and
+child-of-parent Shorts) reading as a slower-paced long-form voice compressed
+into a ~90-second window rather than native TikTok-style delivery — the
+`is_short_episode` gate that already threads through `generate_audio()` /
+`prepare_script_for_tts()` had, in several places, the WRONG bias for a
+format that should feel fast, energetic, and continuous. Four independent,
+`is_short_episode`-scoped fixes, all in `tts.py`, all no-ops for parent
+long-form narration (`is_short_episode=False` is byte-identical to before
+this pass):
+
+- **Reveal-pause cap inverted.** `_apply_pacing_markers()` used to raise the
+  short-episode cap on deterministic reveal-gated `"..."`/`[dramatic pause]`
+  insertions to 10 (vs. the long-form `_MAX_PAUSE_INSERTIONS` of 6) under the
+  theory that "denser content benefits from more pacing cues" — backwards for
+  a format that should read as one continuous take. Now driven by
+  `settings.short_audio_max_reveal_pause_insertions` (default 2). Each
+  insertion is still gated on `_is_reveal_beat_sentence()` scoring >= 2 (a
+  real reveal, not just a transition word) — this only bounds an
+  already-rare, evidence-gated event, and normal sentence-ending punctuation
+  is never touched.
+- **Paragraph breaks flattened for Shorts.** `prepare_script_for_tts()` now
+  collapses any run of newlines into a single space when
+  `is_short_episode=True`, before `_normalize_voice_script()` runs — a
+  defense-in-depth measure alongside the script-writing rule (§21.3) that a
+  Short should not rely on blank-line pauses for pacing. (The existing
+  long-sentence-splitter step already rejoins every sentence with a single
+  ASCII space regardless of shape, so no newline of any kind reaches the TTS
+  provider for parent long-form narration either — this was already true
+  before this pass; the new step exists so Shorts do not depend on that
+  incidental property if the splitter is ever changed.)
+- **Tighter interior-silence caps.** `_compress_interior_silence()` now
+  accepts `is_short_episode` and uses
+  `settings.short_audio_max_interior_silence_ms` (default 350, vs. the
+  long-form `settings.audio_max_interior_silence_ms` of 650) and
+  `settings.short_audio_dramatic_silence_max_ms` (default 500, vs. the
+  long-form `_DRAMATIC_SILENCE_MAX_MS` of 900) for the two deliberately-longer
+  "dramatic" gaps a chunk may still carry. Threaded through both provider
+  paths (`_generate_cartesia_audio()`, and `generate_audio()`'s ElevenLabs
+  branch) before `_concat_mp3_chunks()`/`_compute_section_boundaries()`,
+  exactly like the long-form cap already was (Tier 1 R1, §10.4).
+- **TikTok narration speed multiplier.** `settings.short_tts_speed_multiplier`
+  (default 1.10) is applied only to TTS models with a real speed control:
+  `_resolve_voice_settings()` multiplies the resolved ElevenLabs
+  `VoiceSettings.speed` for every model except `eleven_v3`, and
+  `_resolve_cartesia_numeric_speed()` multiplies Cartesia's numeric
+  `generation_config.speed` (sonic-3/sonic-3.5). **`eleven_v3` is
+  deliberately excluded** — ElevenLabs' v3 (alpha) model exposes no numeric
+  speed control at all (pacing there is controlled entirely through audio
+  tags/punctuation; see `AUDIO_TAGS_INSTRUCTION` and this model's dedicated
+  `_apply_pacing_markers()`/`TTS_BLOCK` branches above), and this codebase is
+  not permitted to verify undocumented provider behavior against the live
+  API (§19.1) — sending a value it may silently ignore is not the same as
+  controlling it. Cartesia sonic-2's legacy request shape has no numeric
+  speed field at all (a 4-value string enum instead,
+  `_CARTESIA_SPEED_MAP`), so `_build_cartesia_tts_kwargs()` steps the
+  resolved `speed_profile` up one discrete tier instead
+  (`_CARTESIA_SHORT_SPEED_STEP_UP`), only when the multiplier is configured
+  above 1.0.
+
+Runtime proof (real ffmpeg for the silence-cap assertions, no live API
+calls): `tests/test_short_native_pacing.py`.
+
 #### `ChannelVoice.cartesia_pronunciation_dict_id`
 
 File:
@@ -5324,7 +5388,10 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
 - Even if a bad anchor slips past BOTH guards above, no non-terminal direct-
   storyboard beat may exceed its content-shape ceiling: parents use
   `settings.parent_visual_max_hold_ms` (default 9000 ms), while Solo Shorts
-  use `settings.short_visual_max_hold_ms` (default 6000 ms). A lowered parent
+  use `settings.short_visual_max_hold_ms` (default 3000 ms — lowered from
+  6000 ms by the 2026-08-09 TikTok short-native pacing pass; see the note
+  after the runtime-proof bullet below for the paired density change and the
+  operator directive this revisits). A lowered parent
   value of 7000 ms (independent review of real
   output, `code_report/8abd7fea_independent_video_output_review.md` finding
   9) was tried and reverted: a real run
@@ -5335,7 +5402,7 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   sanity check and failed the render for both languages. Applied in
   `split_into_beats()` after timestamp mapping
   via `_apply_visual_hold_cap()` — the same shared core the child Short path
-  uses at its tighter `settings.short_visual_max_hold_ms` (6000 ms, same
+  uses at its tighter `settings.short_visual_max_hold_ms` (3000 ms, same
   revert history) ceiling —
   by shortening the over-cap beat and advancing the next existing beat. It
   never creates synthetic beats and never touches audio/subtitle timing; a
@@ -5373,6 +5440,59 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   `generate_storyboard_batch` Claude call stubbed) and
   `tests/test_visual_density_invariant.py` (density invariant, >30%
   micro-merge discard, and post-cleanup cap behavior).
+
+**TikTok short-native visual pacing (2026-08-09 operator pacing pass).** A
+real production review found short-form visual pacing reading as long-form
+pacing compressed into a shorter video — the same slower-than-intended
+character the paired audio pacing pass (§10.3/§10.4) fixed. Three
+`is_short_episode`-scoped changes, all no-ops for parent long-form rendering:
+
+- `settings.short_visual_max_hold_ms` lowered 6000 → 3000 ms (see above) —
+  paired with the density change below specifically so the
+  `beats_after_cleanup * max_hold_ms >= duration_ms` invariant keeps real
+  headroom instead of repeating the zero-headroom mistake the 5000 ms revert
+  documented; this could not be verified against a real production run (no
+  live API calls are permitted for this change, §19.1) — if
+  `VISUAL_DENSITY_INVARIANT_FAILED`/`MICRO_MERGE_FAIL_DISCARD_RATIO` starts
+  firing materially more often for Shorts, raise this back toward
+  4000-5000 ms before lowering `short_visual_beat_seconds_target` further.
+- **Hook-window hold cap**: `_apply_visual_hold_cap()` gained optional
+  `hook_window_ms`/`hook_hold_ms` parameters — any beat whose `audio_start_ms`
+  falls before `settings.short_visual_hook_window_ms` (default 3000) is
+  additionally capped at `settings.short_visual_hook_max_hold_ms` (default
+  1500) instead of the general cap. Both `split_into_beats()` (Solo Shorts,
+  `is_short_episode=True` only — `0`/`None` for parent, disabling this
+  entirely) and `_apply_short_visual_hold_cap()` (the child-of-parent Short
+  wrapper, always short-form) pass these through. Purely a post-mapping
+  backstop, exactly like the general cap — never creates a beat, never
+  touches audio/subtitle timing.
+- **Denser target beat count**: `split_into_beats()` now selects
+  `settings.short_visual_beat_seconds_target` (default 1.8 s/beat) instead of
+  the format-keyed `_BEAT_SECONDS_BY_FORMAT` fallback (3.0 s/beat) whenever
+  `is_short_episode=True` — roughly twice the beat density of the old
+  short-form default. `_estimate_beat_count()`'s diagnostic log now accepts
+  the caller's already-shape-aware `beat_seconds` instead of silently
+  re-deriving a different (stale, format-only) value. Parent long-form
+  pacing (`youtube_long`, 4.0 s/beat) is untouched.
+- The storyboard prompt's `== Pacing ==` section (`system_prompt.py`,
+  `PROMPT_VERSION` 5.6 → 5.7) now states this numerically for short-form
+  formats instead of the old flat "one beat every 2-4 seconds": 2-3 distinct
+  beats in the first ~3 seconds (roughly 0.8-1.5 s each), ~1.5-2.5 s/beat
+  after the hook, never holding a still image past 3 s without a deliberate
+  low-intensity narrative pause. The `== [INTRO] segment — special rules ==`
+  section now explicitly also applies to a `[FULL]` segment — the single,
+  markerless segment label `_split_voice_script_into_segments()` returns for
+  a Solo Short's flat narration (it has no `[INTRO]` marker to match
+  literally) — so the cover-frame/hook-density rules were not silently
+  scoped out for the one content shape that most needs them.
+  `_SHORT_REMAP_SYSTEM_PROMPT` (child-of-parent Shorts,
+  local `PROMPT_VERSION` 2.1 → 2.2) carries the equivalent tiered
+  hook/post-hook phrase-length guidance in place of its old flat "3-5
+  seconds" instruction.
+- Runtime proof: `tests/test_parent_visual_hold_cap.py`'s hook-window tests
+  (`test_child_wrapper_hook_window_uses_tighter_cap`,
+  `test_hook_window_never_applies_to_parent_path`,
+  `test_hook_window_disabled_when_hook_hold_ms_is_none`).
 
 #### `_run_parent_visuals` — stale-visuals guard (audit V-6b + roadmap 2d / audit P0-3)
 
@@ -6370,9 +6490,13 @@ Rules:
 - Child remap MAJOR handling is telemetry only (Elimination Mandate D1.5, `code_report/forensic_output_audit_borrasca_run.md` — supersedes the former roadmap 3.5 / audit G-4.3 deterministic remediation primitive): after `validate_storyboard()` finds child MAJORs, `_run_child_short_visuals()` logs them and proceeds with the beats unchanged. The deleted primitive (`remediate_child_major_storyboard_issues()`) used to strip forbidden/readable-text language and regenerate `flux_prompt` from `visual_intent`/environment/motif for `forbidden_flux_word`/`ai_text_rendering_requested` MAJORs — removed because MAJOR findings never blocked the pipeline either way, so the repair pass added complexity without a provable quality gain. No Claude, Flux, or internal remap retry is invoked (unchanged).
 - Log reuse stats.
 - Child Short visual sections use `settings.short_visual_max_hold_ms` (default
-  6000 ms — see the "Visual hold cap" rules above for the reverted 5000 ms
-  attempt and why) as a maximum non-terminal image hold target after
-  timestamp mapping and micro-beat cleanup.
+  3000 ms — see the "Visual hold cap" rules above for the reverted 5000 ms
+  attempt and the 2026-08-09 TikTok short-native pacing pass that lowered it
+  further from 6000 ms) as a maximum non-terminal image hold target after
+  timestamp mapping and micro-beat cleanup, plus an even tighter
+  `settings.short_visual_hook_max_hold_ms` (default 1500 ms) for any beat
+  starting within `settings.short_visual_hook_window_ms` (default 3000 ms) of
+  the Short's start.
   If a non-terminal beat exceeds the cap, Agent 4 shortens that beat and
   advances the next existing visual beat earlier to cover the remaining
   narration span. It never creates fake beats, never changes child audio,
@@ -9320,7 +9444,9 @@ Rules:
 - Shorts have their own Whisper.
 - Shorts use remapped parent visual beats.
 - Shorts cap non-terminal visual holds with `settings.short_visual_max_hold_ms`
-  (default 6000 ms) by advancing the next existing visual beat, without
+  (default 3000 ms) — plus an even tighter `settings.short_visual_hook_max_hold_ms`
+  (default 1500 ms) inside the first `settings.short_visual_hook_window_ms`
+  (default 3000 ms) — by advancing the next existing visual beat, without
   changing narration audio or subtitle timing and without creating fake beats.
 - Every Short beat's Flux image is generated fresh at portrait size
   (1080×1920), cached under the child's own content ID — never the parent's

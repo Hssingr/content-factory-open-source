@@ -12,7 +12,10 @@ def test_phase_a_prompt_pack_is_present():
     assert tuple(map(int, agent4_prompt.PROMPT_VERSION.split("."))) >= (5, 2)
     assert "HARD CEILING: voice_script must never exceed 270 words" in agent2_prompt._SOLO_SHORT_SYSTEM_PROMPT
     assert "historians disagree" in agent2_prompt._SOLO_SHORT_SYSTEM_PROMPT
-    assert "first approximately 6 seconds with 2–3" in agent4_prompt._STORYBOARD_SYSTEM_PROMPT
+    # TikTok short-native pacing pass (v5.7): the flat "first ~6 seconds with
+    # 2-3 beats" instruction was replaced by a tiered hook/post-hook density
+    # rule — see storyboard.py's "== Pacing ==" section.
+    assert "First ~3 seconds of narration (the hook): 2–3 distinct beats" in agent4_prompt._STORYBOARD_SYSTEM_PROMPT
     assert "Never make a text-bearing object" in agent4_prompt._STORYBOARD_SYSTEM_PROMPT
     assert "When narration describes an action or consequence" in agent4_prompt._STORYBOARD_SYSTEM_PROMPT
 

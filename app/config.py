@@ -71,10 +71,44 @@ class Settings(BaseSettings):
     # headroom — so the hard beats*max_hold>=duration invariant in
     # map_storyboard_beats_to_timestamps() (VISUAL_DENSITY_INVARIANT_FAILED)
     # failed for nearly every child Short language, in both cases where it
-    # would have passed at 6000. 6000 restores real headroom; do not lower
-    # this again without confirming actual beat-count/duration ratios from a
-    # real run first.
-    short_visual_max_hold_ms: int = 6000
+    # would have passed at 6000.
+    #
+    # Lowered 6000 -> 3000 (TikTok short-native pacing pass, operator request:
+    # "avoid static holds >3s unless narratively justified") — this time paired
+    # with `short_visual_beat_seconds_target` also dropping well below this
+    # cap (1.8s vs. 6000/3000ms), so the beats*max_hold>=duration invariant
+    # keeps real headroom instead of repeating the zero-headroom mistake above.
+    # This still could not be verified against a real production run (no live
+    # API calls are permitted for this change, CLAUDE.md §19.1) — if
+    # VISUAL_DENSITY_INVARIANT_FAILED / MICRO_MERGE_FAIL_DISCARD_RATIO starts
+    # firing materially more often for Shorts after this ships, raise this
+    # back toward 4000-5000 before lowering `short_visual_beat_seconds_target`
+    # further.
+    short_visual_max_hold_ms: int = 3000
+
+    # Hook-window visual density (TikTok short-native pacing pass): the first
+    # `short_visual_hook_window_ms` of ANY short-form render (Solo Short direct
+    # storyboard, or a child-of-parent Short's remapped beats) additionally caps
+    # each beat at `short_visual_hook_max_hold_ms` instead of the general
+    # `short_visual_max_hold_ms` above — a viewer decides whether to keep
+    # watching in the first few seconds, and a static opening frame reads as
+    # low-production-value. Applied as a pure post-mapping backstop in
+    # `_apply_visual_hold_cap()` (advances the next existing beat, exactly like
+    # the general cap — never creates a beat or touches audio/subtitle timing).
+    # Never applied to parent long-form rendering.
+    short_visual_hook_window_ms: int = 3000
+    short_visual_hook_max_hold_ms: int = 1500
+
+    # Target seconds-per-beat used to size the storyboard's target_beat_count
+    # for short-form content only (Solo Shorts' direct storyboard pass;
+    # child-of-parent Shorts are remapped from the parent's own beats via a
+    # separate prompt, see _SHORT_REMAP_SYSTEM_PROMPT in storyboard.py).
+    # Replaces the generic 3.0s fallback for short-form generation so a Short
+    # is asked for roughly twice the beat density of the old default —
+    # denser cuts read as energetic; a 3s/beat average is a slideshow at
+    # TikTok/Reels pacing. Parent long-form pacing (4.0s/beat, `youtube_long`)
+    # is untouched.
+    short_visual_beat_seconds_target: float = 1.8
 
     # Shorts "Part N of M" corner label. Remotion renders subtitles ONLY
     # (audit G-0) — this label is the single allowed, operator-approved
@@ -142,6 +176,50 @@ class Settings(BaseSettings):
     # section_boundaries all derive from the compressed audio and can never
     # desync. Set to 0 (or negative) to disable compression entirely.
     audio_max_interior_silence_ms: int = 650
+
+    # TikTok short-native narration pacing (operator request: Shorts should
+    # feel fast, energetic, and continuous — not a slower-paced long-form
+    # voice compressed into a short window). All four settings below apply
+    # ONLY when generate_audio()/prepare_script_for_tts() are called with
+    # is_short_episode=True (Solo Shorts and child-of-parent Shorts alike);
+    # parent long-form narration is unaffected by any of them.
+
+    # Tighter interior-silence cap for Shorts than settings.audio_max_interior_silence_ms
+    # above (350ms vs. 650ms) — a Short has ~90 real seconds to hook a viewer,
+    # so dead air is more costly there than in a 10+ minute parent video.
+    short_audio_max_interior_silence_ms: int = 350
+    # Short-form ceiling for the two deliberately-longer "dramatic" gaps
+    # _compress_interior_silence() still allows per chunk (900ms for parent
+    # long-form) — a genuine narrative pause in a Short should still be
+    # noticeably shorter than one in a 10+ minute video.
+    short_audio_dramatic_silence_max_ms: int = 500
+
+    # Deterministic reveal-gated pause insertion (_apply_pacing_markers()):
+    # how many "..." (or "[dramatic pause]" for eleven_v3) markers may be
+    # mechanically inserted into a Short's narration on top of whatever the
+    # script itself already contains. The long-form cap is 6
+    # (_MAX_PAUSE_INSERTIONS); Shorts used to get a HIGHER cap of 10 under the
+    # theory that "denser content benefits from more pacing cues" — backwards
+    # for a format that should read as one continuous, energetic take. Each
+    # insertion is still gated on _is_reveal_beat_sentence() scoring >= 2 (a
+    # real reveal, not just a transition word), so this is a ceiling on an
+    # already-rare event, not a blanket pause generator.
+    short_audio_max_reveal_pause_insertions: int = 2
+
+    # TikTok narration speed multiplier — applied only to TTS models whose
+    # provider API actually accepts numeric speed control: ElevenLabs
+    # eleven_multilingual_v2 / eleven_flash_v2_5 (VoiceSettings.speed) and
+    # Cartesia sonic-3 / sonic-3.5 (generation_config.speed). Deliberately
+    # NOT applied to eleven_v3 — ElevenLabs' v3 (alpha) model does not expose
+    # a numeric speed control at all (pacing is controlled entirely through
+    # audio tags and punctuation; see tts.py's AUDIO_TAGS_INSTRUCTION/
+    # _apply_pacing_markers) — sending "speed" to it would be an unverified
+    # assumption this codebase is not permitted to test against the live API
+    # (CLAUDE.md §19.1). Cartesia sonic-2's legacy request shape uses a
+    # string speed enum, not a number, so it gets a one-tier bump instead
+    # (see _CARTESIA_SHORT_SPEED_STEP_UP in tts.py) rather than this
+    # multiplier. Set to 1.0 to disable.
+    short_tts_speed_multiplier: float = 1.10
 
     # Agent 4 image model routing (Phase 14.6 foundation; Tier 5 R16 enabled by
     # operator decision). Qualifying cover/high-intensity/person/reveal beats

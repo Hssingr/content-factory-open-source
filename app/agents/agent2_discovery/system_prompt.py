@@ -7,7 +7,14 @@ from app.services.script_checks import split_sentences
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "5.8"  # v5.8: structured full recurring-character feature set
+PROMPT_VERSION = "5.9"  # v5.9: TikTok short-native pacing pass (operator request) — both
+                        #        Short prompts (_SHORT_EPISODE_SYSTEM_PROMPT,
+                        #        _SOLO_SHORT_SYSTEM_PROMPT) gain an explicit rule that
+                        #        blank lines/paragraph breaks do not pace a Short (Agent 3's
+                        #        prepare_script_for_tts() now flattens them deterministically
+                        #        for is_short_episode=True — see tts.py) — pacing must come
+                        #        from sentence length/punctuation only.
+                        # v5.8: structured full recurring-character feature set
                         #        for deterministic verbatim prompt injection.
                         # v5.7: Short Quality Roadmap Phase A3 — explicit Solo
                         #        Short ceiling and factual-framing guidance.
@@ -1757,6 +1764,10 @@ Rules:
   "can't", "it's") — formal, contraction-free prose reads as robotic when spoken by TTS;
   read-aloud test — if a sentence wouldn't be said out loud telling this story to a
   friend, rewrite it in spoken language.
+- This must read as one continuous, energetic take, not a paced-out narration: do not
+  use a blank line between paragraphs for pacing here the way a long-form section can —
+  paragraph breaks are flattened before the narration reaches TTS and add no pause, so
+  they cannot control rhythm. Control pacing with sentence length and punctuation only.
 - Provide only the minimum context needed for a first-time viewer to immediately understand the current situation.
   Do not summarize earlier events unless they are essential to understand the current reveal.
 - One clear main_reveal per part — this is the payoff for watching this part
@@ -1960,6 +1971,10 @@ Rules:
   "can't", "it's") — formal, contraction-free prose reads as robotic when spoken by TTS;
   read-aloud test — if a sentence wouldn't be said out loud telling this story to a
   friend, rewrite it in spoken language.
+- This must read as one continuous, energetic take, not a paced-out narration: do not
+  use a blank line between paragraphs for pacing here the way a long-form section can —
+  paragraph breaks are flattened before the narration reaches TTS and add no pause, so
+  they cannot control rhythm. Control pacing with sentence length and punctuation only.
 - Provide only the minimum context needed for a first-time viewer to immediately
   understand the situation — you are not recapping anything, this is the whole story.
 - Select ONE clear central reveal or turning point from the source material and build

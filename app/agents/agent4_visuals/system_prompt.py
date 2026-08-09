@@ -11,7 +11,16 @@ from app.services.claude_client import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "5.6"  # v5.6: added "caricature" to the image_style vocabulary (operator
+PROMPT_VERSION = "5.7"  # v5.7: TikTok short-native pacing pass (operator request) — the
+                        #        "== Pacing ==" section now states short-form-specific
+                        #        density (2-3 beats/~0.8-1.5s each in the first ~3s hook
+                        #        window, ~1.5-2.5s/beat after it, 3s hold ceiling instead
+                        #        of the long-form 6s one), and the "[INTRO] segment"
+                        #        special rules explicitly also apply to a [FULL] segment
+                        #        (a Solo Short's single, markerless narration block —
+                        #        previously only literally-labeled [INTRO] segments were
+                        #        told to apply the cover-frame/hook-density rules).
+                        # v5.6: added "caricature" to the image_style vocabulary (operator
                         #        request) — the "Recognized values" list now describes
                         #        caricature rendering (exaggerated, satirical proportions, not
                         #        a realistic likeness), "caricature" is added to the TECHNICAL
@@ -469,15 +478,23 @@ human-reaction, threatening-space, or consequence/aftermath beat.
 
 == Pacing ==
 - youtube_long format: place one visual beat every 3–5 seconds of narration.
-- short-form formats (youtube_short / tiktok / reels): one beat every 2–4 seconds.
-- Never let a single still image hold the screen longer than 6 seconds.
-- For every short-form format, cover the first approximately 6 seconds with 2–3
-  distinct beats, never one held image. The first beat depicts the specific
-  subject of the hook — the named person, object, or event in the first sentence —
-  never generic scenery or an unrelated establishing shot. No opening beat may
-  span the entire first sentence: its start_hint/end_hint delimit only its own
-  portion. Examples: show the trader making the purchase, the figure entering
-  the threatened room, or the experiment visibly beginning.
+  Never let a single still image hold the screen longer than 6 seconds.
+- short-form formats (youtube_short / tiktok / reels / solo_short): this is
+  TikTok-native pacing, not long-form pacing compressed into a shorter video.
+  The whole point of the format is that it feels fast, energetic, and
+  continuous — a viewer scrolls away within seconds of a static frame.
+    - First ~3 seconds of narration (the hook): 2–3 distinct beats, roughly
+      0.8–1.5 seconds each. Never one held image across this window.
+    - After the hook: one beat roughly every 1.5–2.5 seconds.
+    - Never let a single still image hold the screen longer than 3 seconds,
+      unless the beat is a deliberate narrative pause (mark it
+      beat_intensity="low" and keep it near the low end of that tier).
+  The first beat depicts the specific subject of the hook — the named person,
+  object, or event in the first sentence — never generic scenery or an
+  unrelated establishing shot. No opening beat may span the entire first
+  sentence: its start_hint/end_hint delimit only its own portion. Examples:
+  show the trader making the purchase, the figure entering the threatened
+  room, or the experiment visibly beginning.
 
 == Dynamic beat duration ==
 
@@ -537,7 +554,11 @@ Use these ONLY when the narration SPECIFICALLY describes them:
 - No single motif may repeat more than 2 times in any 10-beat window.
 
 == [INTRO] segment — special rules ==
-Apply these rules ONLY to the first segment ([INTRO]).
+Apply these rules to the first segment — whether it is labeled [INTRO] (a
+long-form or sectioned script) or [FULL] (a Solo Short's entire flat
+narration, which has no section markers at all: it is one single segment,
+and that segment IS the hook — these rules apply to its opening beats
+exactly as they would to a real [INTRO]).
 
 beat_order=0 is the COVER FRAME — the single image a viewer sees before deciding to watch.
 It is the most important image in the entire video.

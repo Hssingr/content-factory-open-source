@@ -6,6 +6,7 @@ checks use local PIL fixtures, and storyboard/remap checks use pure helpers.
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -152,7 +153,12 @@ class Tier5FrenchRemapTest(unittest.TestCase):
     def test_remap_prompt_forbids_translation_and_paraphrase(self) -> None:
         self.assertIn("COPY/PASTE one contiguous substring", storyboard._SHORT_REMAP_SYSTEM_PROMPT)
         self.assertIn("Never translate, paraphrase", storyboard._SHORT_REMAP_SYSTEM_PROMPT)
-        self.assertIn("PROMPT_VERSION = \"2.1\"", storyboard._SHORT_REMAP_SYSTEM_PROMPT)
+        # TikTok short-native pacing pass bumped this to 2.2 (tiered hook/
+        # post-hook phrase-length guidance) — >= keeps this test meaningful
+        # across future bumps instead of pinning one exact historical string.
+        match = re.search(r'PROMPT_VERSION = "(\d+)\.(\d+)"', storyboard._SHORT_REMAP_SYSTEM_PROMPT)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual((int(match.group(1)), int(match.group(2))), (2, 1))
 
 
 if __name__ == "__main__":

@@ -205,6 +205,15 @@ _MATCH_SCORE_THRESHOLD = 70
 # tune the target without touching code; parent long-form mapping never uses it.
 _SHORT_VISUAL_MAX_HOLD_MS = settings.short_visual_max_hold_ms
 
+# TikTok short-native pacing pass: the first _SHORT_VISUAL_HOOK_WINDOW_MS of
+# ANY short-form render (Solo Short direct storyboard, or a child-of-parent
+# Short's remapped beats) gets an additional, tighter cap —
+# _SHORT_VISUAL_HOOK_MAX_HOLD_MS instead of _SHORT_VISUAL_MAX_HOLD_MS — applied
+# by _apply_visual_hold_cap() purely as a post-mapping backstop. Never used for
+# parent long-form rendering.
+_SHORT_VISUAL_HOOK_WINDOW_MS = settings.short_visual_hook_window_ms
+_SHORT_VISUAL_HOOK_MAX_HOLD_MS = settings.short_visual_hook_max_hold_ms
+
 # Parent long-form hold ceiling — the last-line frozen-frame guarantee behind
 # the hint proximity window and the anchor span sanity check: even if both are
 # defeated, no non-terminal parent beat may hold one image longer than this.
@@ -285,7 +294,13 @@ _SHORT_REMAP_SYSTEM_PROMPT = (
     "match_score decides which IMAGE PROMPT that generation uses: a high score inherits\n"
     "the parent beat's existing prompt (visual continuity with the parent video); a low\n"
     "score means you write a new portrait prompt for this phrase.\n\n"
-    "Divide the narration into phrases of roughly 3-5 seconds each. "
+    "Divide the narration into phrases — TikTok/Shorts pacing, not long-form pacing:\n"
+    "- First ~3 seconds of narration (the hook): 2-3 short phrases, roughly 0.8-1.5 "
+    "seconds each. A viewer decides whether to keep watching in this window, so the "
+    "image must change fast.\n"
+    "- After the hook: phrases of roughly 1.5-2.5 seconds each.\n"
+    "- Never make a single phrase longer than 3 seconds unless it covers a genuine "
+    "narrative pause (mark it beat_intensity='low').\n"
     "For each phrase, assign the most thematically relevant parent beat.\n\n"
     "For each assignment:\n"
     "- narration_phrase: COPY/PASTE one contiguous substring from the Short narration "
@@ -313,7 +328,11 @@ _SHORT_REMAP_SYSTEM_PROMPT = (
     "copied as a sentence. When global visual direction / image style lines are present, "
     "write the prompt in that style (matching the parent prompts' look)\n"
     "- Return ONLY valid JSON. No markdown. No code fence. No extra keys.\n"
-    "PROMPT_VERSION = \"2.1\""
+    # v2.2: TikTok short-native pacing pass — tiered phrase-length guidance
+    # (0.8-1.5s hook, 1.5-2.5s afterward, 3s ceiling) replaces the flat
+    # "3-5 seconds" instruction that read as long-form pacing for a format
+    # meant to feel fast, energetic, and continuous.
+    "PROMPT_VERSION = \"2.2\""
 )
 
 _SHORT_REMAP_MAX_TOKENS = 4096
@@ -713,7 +732,18 @@ def split_into_beats(
         return None
 
     total_words = max(len(voice_script.split()), 1)
-    beat_seconds = _BEAT_SECONDS_BY_FORMAT.get(script_format, _DEFAULT_BEAT_SECONDS)
+    # Short-form (Solo Shorts — the only content shape that reaches this direct
+    # storyboard path with is_short_episode=True; child-of-parent Shorts are
+    # remapped separately via _SHORT_REMAP_SYSTEM_PROMPT) targets a denser cut
+    # than the format-keyed default (TikTok short-native pacing pass) —
+    # roughly twice the beat density of the old 3.0s/beat short-form fallback.
+    # Parent long-form pacing (script_format="youtube_long", 4.0s/beat) is
+    # untouched.
+    beat_seconds = (
+        settings.short_visual_beat_seconds_target
+        if is_short_episode
+        else _BEAT_SECONDS_BY_FORMAT.get(script_format, _DEFAULT_BEAT_SECONDS)
+    )
     # Diagnostic-only wpm (never feeds the real target_beat_count below, which
     # is always derived from measured duration_ms) — prefers the real
     # per-language calibrated rate when db is available and enough samples
@@ -726,7 +756,9 @@ def split_into_beats(
         get_calibrated_wpm(db, language, is_short_episode=is_short_episode)
         if db is not None else _WORDS_PER_MINUTE
     )
-    estimated_beats = _estimate_beat_count(voice_script, script_format, wpm=diagnostic_wpm)
+    estimated_beats = _estimate_beat_count(
+        voice_script, script_format, wpm=diagnostic_wpm, beat_seconds=beat_seconds,
+    )
     logger.info(
         "Storyboard generation start: schema_version=%s language=%s segments=%d "
         "estimated_beat_count=%d (estimated from %d words at ~%.0fs/beat)",
@@ -1023,6 +1055,8 @@ def split_into_beats(
             if is_short_episode
             else "PARENT_VISUAL_HOLD_CAP"
         ),
+        hook_window_ms=_SHORT_VISUAL_HOOK_WINDOW_MS if is_short_episode else 0,
+        hook_hold_ms=_SHORT_VISUAL_HOOK_MAX_HOLD_MS if is_short_episode else None,
     )
 
 
@@ -1118,7 +1152,12 @@ def _split_segment_for_batching(
     return parts
 
 
-def _estimate_beat_count(voice_script: str, script_format: str, wpm: float = _WORDS_PER_MINUTE) -> int:
+def _estimate_beat_count(
+    voice_script: str,
+    script_format: str,
+    wpm: float = _WORDS_PER_MINUTE,
+    beat_seconds: float | None = None,
+) -> int:
     """Estimate the expected total beat count from word count and the prompt's pacing rule.
 
     Diagnostic-only (Storyboard Failure Analysis, Task 1) — a rough sanity figure
@@ -1135,10 +1174,17 @@ def _estimate_beat_count(voice_script: str, script_format: str, wpm: float = _WO
              per-language rate (``script_estimator.get_calibrated_wpm()``)
              should pass it here so the log stays accurate as real data
              accumulates.
+        beat_seconds: Seconds-per-beat to use for the estimate. Defaults to the
+             ``script_format``-keyed lookup; callers that already computed a
+             shape-aware value (e.g. ``split_into_beats()`` selecting
+             ``settings.short_visual_beat_seconds_target`` for short-form
+             content) should pass it here so this diagnostic log matches the
+             real target_beat_count math instead of silently drifting from it.
     """
     words = len(voice_script.split())
     narration_seconds = (words / wpm) * 60
-    beat_seconds = _BEAT_SECONDS_BY_FORMAT.get(script_format, _DEFAULT_BEAT_SECONDS)
+    if beat_seconds is None:
+        beat_seconds = _BEAT_SECONDS_BY_FORMAT.get(script_format, _DEFAULT_BEAT_SECONDS)
     return max(int(narration_seconds / beat_seconds), 1)
 
 
@@ -2535,7 +2581,8 @@ def _apply_short_visual_hold_cap(
 
     Thin wrapper over ``_apply_visual_hold_cap`` preserving the child Short
     call contract (default cap from ``settings.short_visual_max_hold_ms``,
-    ``SHORT_VISUAL_HOLD_CAP_*`` log names).
+    ``SHORT_VISUAL_HOLD_CAP_*`` log names) — always applies the hook-window
+    cap too, since every caller of this wrapper is a short-form render.
     """
     return _apply_visual_hold_cap(
         sections,
@@ -2543,6 +2590,8 @@ def _apply_short_visual_hold_cap(
         content_id=content_id,
         language=language,
         log_prefix="SHORT_VISUAL_HOLD_CAP",
+        hook_window_ms=_SHORT_VISUAL_HOOK_WINDOW_MS,
+        hook_hold_ms=_SHORT_VISUAL_HOOK_MAX_HOLD_MS,
     )
 
 
@@ -2560,10 +2609,12 @@ def _apply_visual_hold_cap(
     content_id: str | None = None,
     language: str | None = None,
     log_prefix: str = "VISUAL_HOLD_CAP",
+    hook_window_ms: int = 0,
+    hook_hold_ms: int | None = None,
 ) -> list[dict]:
     """Cap visual exposure by advancing the next existing beat (shared core).
 
-    Used by both the child Short path (``_apply_short_visual_hold_cap``, 6 s
+    Used by both the child Short path (``_apply_short_visual_hold_cap``, 3 s
     default) and the parent long-form path (``split_into_beats``,
     ``settings.parent_visual_max_hold_ms``, 9 s default — the last-line
     frozen-frame guarantee behind the hint proximity window and the anchor
@@ -2582,6 +2633,17 @@ def _apply_visual_hold_cap(
     receiving beat always keeps at least ``_HOLD_CAP_MIN_REMAINING_SPAN_MS``
     of its own span; a clamp engaging is logged (``*_CASCADE_CLAMPED``), not
     silent.
+
+    Args:
+        hook_window_ms: When > 0 (short-form callers only — see
+            ``_apply_short_visual_hold_cap``), any beat whose ``audio_start_ms``
+            falls before this point uses ``hook_hold_ms`` as its cap instead of
+            ``max_hold_ms``. TikTok short-native pacing pass: the opening of a
+            Short is the highest-leverage moment to keep the frame moving, so
+            it gets a materially tighter backstop than the rest of the video.
+            ``0`` (the parent long-form default) disables this entirely.
+        hook_hold_ms: The tighter cap applied inside ``hook_window_ms``. Ignored
+            when ``hook_window_ms <= 0``.
     """
     if not sections:
         return []
@@ -2594,21 +2656,32 @@ def _apply_visual_hold_cap(
         )
         return [dict(section) for section in sections]
 
+    hook_active = hook_window_ms > 0 and hook_hold_ms is not None and int(hook_hold_ms) > 0
+
     capped = [dict(section) for section in sections]
     durations_before = [
         max(0, int(s.get("audio_end_ms", 0)) - int(s.get("audio_start_ms", 0)))
         for s in capped
     ]
     capped_count = 0
+    hook_capped_count = 0
 
     for idx in range(len(capped) - 1):
         start_ms = int(capped[idx].get("audio_start_ms", 0))
         end_ms = int(capped[idx].get("audio_end_ms", start_ms))
         hold_ms = max(0, end_ms - start_ms)
-        if hold_ms <= cap_ms:
-            continue
 
-        new_end_ms = start_ms + cap_ms
+        effective_cap_ms = cap_ms
+        is_hook_beat = hook_active and start_ms < hook_window_ms
+        if is_hook_beat:
+            effective_cap_ms = min(cap_ms, int(hook_hold_ms))
+
+        if hold_ms <= effective_cap_ms:
+            continue
+        if is_hook_beat:
+            hook_capped_count += 1
+
+        new_end_ms = start_ms + effective_cap_ms
         # Defensive floor (real production bug: a real run's terminal beat
         # collapsed to zero width — "Section 115: end <= start" — because a
         # chain of consecutive over-cap beats near the end of the video kept
@@ -2651,12 +2724,14 @@ def _apply_visual_hold_cap(
     if capped_count or terminal_uncapped:
         logger.info(
             "%s_APPLIED content_id=%s language=%s cap_ms=%d "
-            "capped_beats=%d terminal_uncapped=%d max_before_ms=%d max_after_ms=%d",
+            "capped_beats=%d hook_capped_beats=%d terminal_uncapped=%d "
+            "max_before_ms=%d max_after_ms=%d",
             log_prefix,
             content_id or "unknown",
             language or "unknown",
             cap_ms,
             capped_count,
+            hook_capped_count,
             terminal_uncapped,
             max(durations_before) if durations_before else 0,
             max(durations_after) if durations_after else 0,

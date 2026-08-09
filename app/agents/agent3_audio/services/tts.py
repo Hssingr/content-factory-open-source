@@ -35,6 +35,13 @@ _PUNCT_REPEAT_RE   = re.compile(r"([!?])\1+")
 _MULTI_SPACE_RE    = re.compile(r"[ \t]{2,}")
 _BLANK_LINES_RE    = re.compile(r"\n{3,}")
 _TRAILING_SPACE_RE = re.compile(r"[ \t]+\n")
+# Any run of one or more newlines (with surrounding whitespace) collapsed to a
+# single space — used only for is_short_episode=True. A blank line is a LONG
+# audible TTS pause (see agent2's _TTS_SHARED_CORE writing rule); a Short
+# needs to read as one continuous, energetic take, so any paragraph break the
+# script contains is flattened before it ever reaches the TTS provider rather
+# than relying on the writing prompt alone (TikTok short-native pacing pass).
+_ANY_NEWLINE_RUN_RE = re.compile(r"\s*\n\s*")
 
 # ── Sentence-length limiter ───────────────────────────────────────────────────
 _LONG_SENTENCE_RE  = re.compile(r"(?<=[.!?])\s+")
@@ -84,6 +91,18 @@ _CARTESIA_SPEED_MAP: dict[str, str] = {
 }
 _CARTESIA_NUMERIC_SPEED_MIN = 0.6
 _CARTESIA_NUMERIC_SPEED_MAX = 1.5
+
+# sonic-2's legacy request shape has no numeric speed field — only the
+# 4-value string enum above. settings.short_tts_speed_multiplier can't scale
+# a string, so a Short instead steps the profile up one discrete tier (only
+# when the multiplier is configured above 1.0 — an operator setting it back
+# to 1.0 to disable the feature must also disable this step-up).
+_CARTESIA_SHORT_SPEED_STEP_UP: dict[str, str] = {
+    "slow":      "normal",
+    "normal":    "fast",
+    "fast":      "very_fast",
+    "very_fast": "very_fast",
+}
 
 # ── Cartesia emotion mapping ───────────────────────────────────────────────────
 # Maps channel_voice.emotion → Cartesia _experimental_voice_controls emotion list.
@@ -323,8 +342,13 @@ def _apply_pacing_markers(
 
     Pause budget:
       - Long-form content: capped at ``_MAX_PAUSE_INSERTIONS`` (6).
-      - Short episodes:    capped at 10 — denser content benefits from more pacing
-        cues within a 60–90 s window.
+      - Short episodes:    capped at ``settings.short_audio_max_reveal_pause_insertions``
+        (2 by default) — a Short should read as one continuous, energetic take;
+        the long-form cap of 6 (or the earlier short-episode cap of 10) stacked
+        too much mechanical dead air on top of a ~90-second window (TikTok
+        short-native pacing pass, operator request). Each insertion is still
+        gated on ``_is_reveal_beat_sentence()`` scoring >= 2, so this only
+        bounds an already-rare, evidence-gated event.
 
     Applied to ALL tones:
       - A sentence opening with a narrative reveal phrase (That / Then / But /
@@ -360,7 +384,11 @@ def _apply_pacing_markers(
     Returns:
         Text with model-appropriate pacing cues inserted.
     """
-    max_pause = 10 if is_short_episode else _MAX_PAUSE_INSERTIONS
+    if is_short_episode:
+        from app.config import settings as _settings
+        max_pause = _settings.short_audio_max_reveal_pause_insertions
+    else:
+        max_pause = _MAX_PAUSE_INSERTIONS
     use_v3 = tts_model == "eleven_v3"
     # Tier 1 R3: captured at entry, before any pacing insertion — only tags
     # authored into the script itself (AUDIO_TAGS_INSTRUCTION) count, never
@@ -650,13 +678,25 @@ def _check_cartesia_sdk_compatibility(tts_model: str) -> str:
     return generation
 
 
-def _resolve_cartesia_numeric_speed(channel_voice, speed_profile: str | None = None) -> float:
-    """Resolve Sonic 3/3.5 numeric speed, preserving explicit voice overrides."""
+def _resolve_cartesia_numeric_speed(
+    channel_voice, speed_profile: str | None = None, is_short_episode: bool = False,
+) -> float:
+    """Resolve Sonic 3/3.5 numeric speed, preserving explicit voice overrides.
+
+    ``is_short_episode`` applies ``settings.short_tts_speed_multiplier`` on top
+    of whatever speed the override/profile resolved to (Sonic 3/3.5's
+    ``generation_config.speed`` is a real numeric control, unlike sonic-2's
+    legacy string enum — see ``_build_cartesia_tts_kwargs``'s
+    ``_CARTESIA_SHORT_SPEED_STEP_UP`` handling for that model instead).
+    """
     if getattr(channel_voice, "speed_override", None) is not None:
         raw_speed = float(channel_voice.speed_override)
     else:
         profile = speed_profile or getattr(channel_voice, "speed_profile", None) or "normal"
         raw_speed = _SPEED_PROFILE_BASE.get(profile, _SPEED_PROFILE_BASE["normal"])
+    if is_short_episode:
+        from app.config import settings as _app_settings
+        raw_speed *= _app_settings.short_tts_speed_multiplier
     return max(_CARTESIA_NUMERIC_SPEED_MIN, min(_CARTESIA_NUMERIC_SPEED_MAX, raw_speed))
 
 
@@ -711,11 +751,16 @@ def _build_cartesia_tts_kwargs(
     channel_voice,
     emotion: str,
     speed_profile: str | None = None,
+    is_short_episode: bool = False,
 ) -> dict:
     """Build Cartesia SDK kwargs with model-generation-aware request formatting."""
     generation = _cartesia_model_generation(tts_model)
     if generation == "legacy":
         profile = speed_profile or getattr(channel_voice, "speed_profile", None) or "normal"
+        if is_short_episode:
+            from app.config import settings as _app_settings
+            if _app_settings.short_tts_speed_multiplier > 1.0:
+                profile = _CARTESIA_SHORT_SPEED_STEP_UP.get(profile, profile)
         speed_str = _CARTESIA_SPEED_MAP.get(profile, "normal")
         emotion_key = (emotion or _DEFAULT_EMOTION).lower()
         if emotion_key not in _CARTESIA_EMOTION_MAP:
@@ -737,7 +782,9 @@ def _build_cartesia_tts_kwargs(
         "voice": {"mode": "id", "id": voice_id},
         "output_format": _CARTESIA_OUTPUT_FORMAT,
         "generation_config": {
-            "speed": _resolve_cartesia_numeric_speed(channel_voice, speed_profile),
+            "speed": _resolve_cartesia_numeric_speed(
+                channel_voice, speed_profile, is_short_episode=is_short_episode,
+            ),
             "emotion": _resolve_cartesia_sonic3_emotion(emotion),
         },
     }
@@ -751,6 +798,7 @@ def _resolve_voice_settings(
     channel_voice,
     emotion_override: str | None = None,
     speed_profile_override: str | None = None,
+    is_short_episode: bool = False,
 ) -> dict:
     """Build ElevenLabs VoiceSettings kwargs from a ChannelVoice ORM object.
 
@@ -760,9 +808,19 @@ def _resolve_voice_settings(
       2. v3_stability_preset → stability float (eleven_v3 only; NULL → 0.65).
       3. speed_profile base + emotion speed delta, clamped to [0.7, 1.2].
       4. Emotion preset defaults from _EMOTION_SETTINGS.
+      5. TikTok short-native speed multiplier (``settings.short_tts_speed_multiplier``,
+         only when ``is_short_episode`` and the model is not ``eleven_v3`` — see below).
 
     Args:
         channel_voice: ChannelVoice ORM instance.
+        is_short_episode: When ``True``, multiplies the resolved ``speed`` by
+            ``settings.short_tts_speed_multiplier`` (default 1.10) — UNLESS
+            ``channel_voice.tts_model == "eleven_v3"``. ElevenLabs' v3 (alpha)
+            model does not expose a numeric speed control at all (pacing is
+            controlled entirely through audio tags/punctuation instead), and
+            this codebase is not permitted to verify undocumented behavior
+            against the live API (CLAUDE.md §19.1), so v3 is left untouched
+            rather than assumed to honor the field.
 
     Returns:
         Dict with keys stability, similarity_boost, style, use_speaker_boost, speed
@@ -805,6 +863,14 @@ def _resolve_voice_settings(
         delta   = _EMOTION_SPEED_DELTA.get(emotion, 0.0)
         settings["speed"] = max(0.7, min(1.2, base + delta))
 
+    # TikTok short-native speed multiplier — see the is_short_episode docstring
+    # entry above for why eleven_v3 is excluded.
+    if is_short_episode and getattr(channel_voice, "tts_model", "") != "eleven_v3":
+        from app.config import settings as _app_settings
+        settings["speed"] = max(
+            0.7, min(1.2, settings["speed"] * _app_settings.short_tts_speed_multiplier)
+        )
+
     return settings
 
 
@@ -830,9 +896,12 @@ def prepare_script_for_tts(
         tone:             Emotion label from channel_voices (e.g. "dramatic", "calm").
         tts_model:        TTS model ID — ``eleven_v3`` uses ``[dramatic pause]`` audio tags;
                           all other models (including Cartesia sonic-2) use ``"..."`` ellipsis.
-        is_short_episode: When ``True``, applies TikTok-optimised pacing: raises the pause
-                          insertion cap to 10 and skips the slow-open dramatic pause so the
-                          narration starts with immediate energy.
+        is_short_episode: When ``True``, applies TikTok-optimised pacing: flattens any
+                          paragraph break into a single space (no blank-line pause),
+                          lowers the reveal-pause insertion cap to
+                          ``settings.short_audio_max_reveal_pause_insertions``, and
+                          skips the slow-open dramatic pause so the narration starts
+                          with immediate energy.
 
     Returns:
         TTS-ready text with markers stripped, punctuation normalized, long sentences
@@ -840,6 +909,14 @@ def prepare_script_for_tts(
     """
     # 1. Strip timing markers (they are read aloud if kept)
     text = _MARKER_RE.sub("", voice_script)
+
+    # 1.5 Shorts only: flatten paragraph breaks. A blank line is a long audible
+    #     TTS pause by design (agent2's writing prompt allows up to 3-4 of them
+    #     in a Short) — flattening them here is a deterministic Python backstop
+    #     so a Short's continuous, energetic delivery never depends on how
+    #     strictly that writing rule was followed.
+    if is_short_episode:
+        text = _ANY_NEWLINE_RUN_RE.sub(" ", text)
 
     # 2. Normalize excessive punctuation runs
     text = _normalize_voice_script(text)
@@ -1074,7 +1151,7 @@ _DRAMATIC_SILENCE_MAX_MS = 900
 _ORDINARY_SILENCE_EXCESS_RETENTION = 0.3
 
 
-def _compress_interior_silence(mp3_bytes: bytes) -> bytes:
+def _compress_interior_silence(mp3_bytes: bytes, is_short_episode: bool = False) -> bytes:
     """Cap interior narration silences at ``settings.audio_max_interior_silence_ms``
     (pre-next-test roadmap Tier 1 R1).
 
@@ -1111,6 +1188,12 @@ def _compress_interior_silence(mp3_bytes: bytes) -> bytes:
 
     Args:
         mp3_bytes: Raw MP3 bytes for one TTS chunk.
+        is_short_episode: When ``True``, uses the tighter
+            ``settings.short_audio_max_interior_silence_ms`` /
+            ``settings.short_audio_dramatic_silence_max_ms`` ceilings instead
+            of the long-form defaults (TikTok short-native pacing pass) — a
+            Short has far less runway to hook a viewer, so dead air is more
+            costly there than in a parent long-form video.
 
     Returns:
         MP3 bytes with every interior silence capped, or the input object
@@ -1125,7 +1208,16 @@ def _compress_interior_silence(mp3_bytes: bytes) -> bytes:
 
     from app.config import settings
 
-    cap_ms = settings.audio_max_interior_silence_ms
+    cap_ms = (
+        settings.short_audio_max_interior_silence_ms
+        if is_short_episode
+        else settings.audio_max_interior_silence_ms
+    )
+    dramatic_max_ms = (
+        settings.short_audio_dramatic_silence_max_ms
+        if is_short_episode
+        else _DRAMATIC_SILENCE_MAX_MS
+    )
     if cap_ms <= 0:
         return mp3_bytes
     cap_s = cap_ms / 1000.0
@@ -1182,17 +1274,18 @@ def _compress_interior_silence(mp3_bytes: bytes) -> bytes:
             eligible, key=lambda i: intervals[i][2], reverse=True,
         )[:_DRAMATIC_SILENCE_KEEP_COUNT])
 
+        dramatic_max_s = dramatic_max_ms / 1000.0
         removals: list[tuple[float, float]] = []
         for i in eligible:
             start, end, duration = intervals[i]
             if i in dramatic:
-                keep_s = min(duration, _DRAMATIC_SILENCE_MAX_MS / 1000.0)
+                keep_s = min(duration, dramatic_max_s)
             else:
                 excess = max(0.0, duration - cap_s)
                 keep_s = min(
                     duration,
                     cap_s + excess * _ORDINARY_SILENCE_EXCESS_RETENTION,
-                    _DRAMATIC_SILENCE_MAX_MS / 1000.0,
+                    dramatic_max_s,
                 )
             remove_start = start + keep_s
             if end - remove_start > 0.001:
@@ -1246,7 +1339,7 @@ def _compress_interior_silence(mp3_bytes: bytes) -> bytes:
     logger.info(
         "AUDIO_SILENCE_COMPRESSED n=%d normal_cap_ms=%d dramatic_n=%d "
         "dramatic_cap_ms=%d in_ms=%d out_ms=%d removed_ms=%d",
-        qualifying, cap_ms, len(dramatic), _DRAMATIC_SILENCE_MAX_MS,
+        qualifying, cap_ms, len(dramatic), dramatic_max_ms,
         in_ms, out_ms, in_ms - out_ms,
     )
     return result
@@ -1655,6 +1748,7 @@ def _generate_cartesia_audio(
             channel_voice=channel_voice,
             emotion=unit["delivery"]["emotion"],
             speed_profile=unit["delivery"]["speed_profile"],
+            is_short_episode=is_short_episode,
         )
         try:
             wav_bytes = _call_tts_with_transport_retry(
@@ -1684,7 +1778,7 @@ def _generate_cartesia_audio(
     # Tier 1 R1: cap interior silences per chunk BEFORE concat — the same
     # (compressed) chunk list is returned for section-boundary computation,
     # so boundaries always measure the audio that actually ships.
-    all_bytes = [_compress_interior_silence(b) for b in all_bytes]
+    all_bytes = [_compress_interior_silence(b, is_short_episode=is_short_episode) for b in all_bytes]
     audio_bytes = _concat_mp3_chunks(all_bytes) if all_bytes else b""
     logger.debug(
         "Cartesia TTS complete: %d chunk(s) → %d bytes (%.1f KB)",
@@ -1736,8 +1830,18 @@ def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = Fa
         channel_voice:    ChannelVoice ORM object — provides voice_id, provider,
                           tts_model, emotion, speed_profile, v3_stability_preset,
                           and per-field VoiceSettings overrides.
-        is_short_episode: When ``True``, applies TikTok-optimised pacing in
-                          ``prepare_script_for_tts`` (pause cap=10, no slow-open).
+        is_short_episode: When ``True``, applies TikTok short-native pacing end to
+                          end: ``prepare_script_for_tts`` flattens paragraph
+                          breaks and lowers the reveal-pause cap to
+                          ``settings.short_audio_max_reveal_pause_insertions``
+                          (no slow-open either way); interior-silence
+                          compression uses the tighter
+                          ``settings.short_audio_max_interior_silence_ms`` /
+                          ``settings.short_audio_dramatic_silence_max_ms``
+                          ceilings; and narration speed is multiplied by
+                          ``settings.short_tts_speed_multiplier`` for every
+                          model that exposes real numeric/discrete speed
+                          control (not ``eleven_v3``, which has none).
 
     Both paths cap interior narration silences per chunk via
     ``_compress_interior_silence()`` (pre-next-test roadmap Tier 1 R1) before
@@ -1805,6 +1909,7 @@ def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = Fa
                     channel_voice,
                     emotion_override=delivery["emotion"],
                     speed_profile_override=delivery["speed_profile"],
+                    is_short_episode=is_short_episode,
                 )),
             })
     else:
@@ -1822,7 +1927,9 @@ def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = Fa
                     "source": "fallback",
                     "reason": "elevenlabs_non_v3_static_policy",
                 },
-                "voice_settings": VoiceSettings(**_resolve_voice_settings(channel_voice)),
+                "voice_settings": VoiceSettings(
+                    **_resolve_voice_settings(channel_voice, is_short_episode=is_short_episode)
+                ),
                 **_parse_section_context(chunk),
             })
 
@@ -1898,7 +2005,7 @@ def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = Fa
     # Tier 1 R1: cap interior silences per chunk BEFORE concat and BEFORE
     # _finalize_audio_with_boundaries() measures the chunk list for section
     # boundaries — every downstream timeline sees the compressed audio.
-    all_bytes = [_compress_interior_silence(b) for b in all_bytes]
+    all_bytes = [_compress_interior_silence(b, is_short_episode=is_short_episode) for b in all_bytes]
     audio_bytes = _concat_mp3_chunks(all_bytes) if all_bytes else b""
     logger.debug(
         "ElevenLabs TTS complete: %d chunk(s) %d bytes (%.1f KB)",

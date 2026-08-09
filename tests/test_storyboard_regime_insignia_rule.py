@@ -25,4 +25,8 @@ def test_rule_is_explicitly_channel_and_side_agnostic():
 
 
 def test_prompt_version_bumped_for_this_rule():
-    assert PROMPT_VERSION == "5.5"
+    # >= rather than == : PROMPT_VERSION is one shared counter for the whole
+    # file, so any later unrelated prompt change (e.g. the TikTok short-native
+    # pacing pass, v5.7) legitimately bumps it further. This test only needs
+    # to prove the version moved at or past the rule's own introduction.
+    assert tuple(map(int, PROMPT_VERSION.split("."))) >= (5, 5)

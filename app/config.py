@@ -73,18 +73,33 @@ class Settings(BaseSettings):
     # failed for nearly every child Short language, in both cases where it
     # would have passed at 6000.
     #
-    # Lowered 6000 -> 3000 (TikTok short-native pacing pass, operator request:
-    # "avoid static holds >3s unless narratively justified") — this time paired
-    # with `short_visual_beat_seconds_target` also dropping well below this
-    # cap (1.8s vs. 6000/3000ms), so the beats*max_hold>=duration invariant
-    # keeps real headroom instead of repeating the zero-headroom mistake above.
-    # This still could not be verified against a real production run (no live
-    # API calls are permitted for this change, CLAUDE.md §19.1) — if
-    # VISUAL_DENSITY_INVARIANT_FAILED / MICRO_MERGE_FAIL_DISCARD_RATIO starts
-    # firing materially more often for Shorts after this ships, raise this
-    # back toward 4000-5000 before lowering `short_visual_beat_seconds_target`
-    # further.
-    short_visual_max_hold_ms: int = 3000
+    # A second lowering attempt, 6000 -> 3000 (TikTok short-native pacing pass,
+    # operator request: "avoid static holds >3s unless narratively justified"),
+    # hit VISUAL_DENSITY_INVARIANT_FAILED on its first real live run (content
+    # fbfac459, a ~104.5 s Solo Short: beats=33 max_hold_ms=3000
+    # capacity_ms=99000 duration_ms=104520). Root-caused rather than reverted
+    # outright: the run requested 58 beats (duration_ms /
+    # short_visual_beat_seconds_target), Claude's 3 sub-batches delivered 40,
+    # and `_drop_surplus_fallback_beats()`'s thinning floor
+    # (`min_fallback_beat_hold_ms`, 1600 ms — tuned for the OLD, sparser
+    # ~3s/beat target) then dropped 7 more beats from one 8-beat fallback
+    # cluster crammed into a 3580 ms real span, landing at 33 — 2 short of
+    # the 35 this cap required. That floor is now shape-aware
+    # (`short_min_fallback_beat_hold_ms`, below) so a dense Short's fallback
+    # clusters aren't thinned against a floor sized for a much sparser
+    # target. `short_visual_beat_seconds_target` was also pulled back from
+    # 1.8 to 2.2 — 58 requested beats needed 3 Claude sub-batches, and two of
+    # the three independently undershot their own sub-target by 39-58%;
+    # 2.2s/beat needs ~48 beats/3 sub-batches for this same video, less
+    # compounded under-delivery risk than 58/3. With both fixes, this cap is
+    # set to 4000 rather than re-tested at 3000 outright — real margin
+    # (needs only 27 beats for a 104.5 s video, vs. the 33-40 this exact
+    # run's beats-before-thinning already showed even under the old, more
+    # aggressive settings) without re-running the same live experiment a
+    # third time in immediate succession. Do not lower this again without a
+    # real multi-run sample proving delivered (not requested) beat counts
+    # hold a real margin above `duration_ms / candidate_cap`.
+    short_visual_max_hold_ms: int = 4000
 
     # Hook-window visual density (TikTok short-native pacing pass): the first
     # `short_visual_hook_window_ms` of ANY short-form render (Solo Short direct
@@ -104,11 +119,38 @@ class Settings(BaseSettings):
     # child-of-parent Shorts are remapped from the parent's own beats via a
     # separate prompt, see _SHORT_REMAP_SYSTEM_PROMPT in storyboard.py).
     # Replaces the generic 3.0s fallback for short-form generation so a Short
-    # is asked for roughly twice the beat density of the old default —
+    # is asked for meaningfully more beat density than the old default —
     # denser cuts read as energetic; a 3s/beat average is a slideshow at
     # TikTok/Reels pacing. Parent long-form pacing (4.0s/beat, `youtube_long`)
     # is untouched.
-    short_visual_beat_seconds_target: float = 1.8
+    #
+    # Originally shipped at 1.8 (roughly double density); pulled back to 2.2
+    # the same day after a real live run's first storyboard call requested 58
+    # beats for a ~104.5s Short, needing 3 Claude sub-batches (each capped at
+    # _MAX_BEATS_PER_BATCH=20) — two of the three independently undershot
+    # their own sub-target by 39-58%, and the resulting under-delivery fed
+    # directly into a VISUAL_DENSITY_INVARIANT_FAILED (see
+    # short_visual_max_hold_ms above for the full chain). 2.2s/beat needs
+    # ~48 beats for the same video (still ~35% denser than the 3.0s
+    # default), fitting more comfortably across fewer/smaller sub-batches.
+    short_visual_beat_seconds_target: float = 2.2
+
+    # Minimum real-time span (ms) a beat inside a proportional-fallback
+    # cluster may hold before `_drop_surplus_fallback_beats()` thins it —
+    # short-form override of `min_fallback_beat_hold_ms` (1600 ms) above.
+    # Added the same day as the `short_visual_max_hold_ms` /
+    # `short_visual_beat_seconds_target` root-cause fix documented there:
+    # 1600 ms was tuned against a ~3s/beat target and, applied unchanged to a
+    # denser short-form target, thinned an 8-beat fallback cluster down to
+    # just 1 surviving beat for a 3580 ms real span — because
+    # `_drop_surplus_fallback_beats()` also reserves a slot for the trusted
+    # anchor beat immediately preceding the cluster, 1600 ms leaves room for
+    # only 2 total slots (3580 // 1600 = 2) in that span. 1000 ms is not an
+    # arbitrary retune: it matches `INTENSITY_FLOOR_MS["high"]` (storyboard.py)
+    # — a mismatched (fallback) beat is deliberately allowed to hold no
+    # LESS time than a legitimately-matched high-intensity beat already can,
+    # never less. Never applied to parent long-form content.
+    short_min_fallback_beat_hold_ms: int = 1000
 
     # Shorts "Part N of M" corner label. Remotion renders subtitles ONLY
     # (audit G-0) — this label is the single allowed, operator-approved

@@ -229,6 +229,13 @@ _MICRO_MERGE_DISCARD_FAIL_RATIO = 0.30
 # (content 069d8d06 diagnostic, 2026-08-05).
 _MIN_FALLBACK_HOLD_MS = settings.min_fallback_beat_hold_ms
 
+# Short-form override of the floor above (TikTok short-native pacing pass
+# root-cause fix, 2026-08-09): 1600 ms was tuned against a ~3s/beat target —
+# applied unchanged to a denser short-form target it over-thins fallback
+# clusters (see settings.short_min_fallback_beat_hold_ms for the full
+# incident). Never used for parent long-form content.
+_SHORT_MIN_FALLBACK_HOLD_MS = settings.short_min_fallback_beat_hold_ms
+
 
 @dataclass(frozen=True)
 class _MicroMergeStats:
@@ -1038,6 +1045,7 @@ def split_into_beats(
         allow_legacy_fallback=allow_legacy_fallback,
         language=language,
         max_hold_ms=_hold_cap_ms,
+        min_fallback_hold_ms=_SHORT_MIN_FALLBACK_HOLD_MS if is_short_episode else None,
     )
     if mapped is None:
         return None
@@ -1591,6 +1599,7 @@ def map_storyboard_beats_to_timestamps(
     allow_legacy_fallback: bool = False,
     language: str = "en",
     max_hold_ms: int | None = None,
+    min_fallback_hold_ms: int | None = None,
 ) -> list[dict] | None:
     """Map each storyboard beat onto real audio timestamps using Whisper words.
 
@@ -1616,6 +1625,12 @@ def map_storyboard_beats_to_timestamps(
         max_hold_ms:          Optional visual hold ceiling used for fail-loud
             density checks after micro-beat cleanup. Callers still apply the
             actual cap after mapping.
+        min_fallback_hold_ms: Optional override for the fallback-cluster
+            thinning floor `_drop_surplus_fallback_beats()` uses (defaults to
+            `_MIN_FALLBACK_HOLD_MS` — the long-form value — when omitted).
+            Short-form callers pass `_SHORT_MIN_FALLBACK_HOLD_MS` so a denser
+            target beat count doesn't get thinned against a floor sized for a
+            much sparser one (TikTok short-native pacing pass root-cause fix).
 
     Returns:
         List of renderable beat-section dicts, or ``None`` if the fallback rate
@@ -1670,11 +1685,14 @@ def map_storyboard_beats_to_timestamps(
     _demote_out_of_span_anchors(matches, match_type, beats, flat)
 
     # Deterministically thin any fallback cluster packed into a span too small
-    # to give every beat in it at least _MIN_FALLBACK_HOLD_MS — see
+    # to give every beat in it at least the configured floor — see
     # _drop_surplus_fallback_beats(). Reassigns beat_order via the sections
     # loop's own enumerate() below (no separate renumbering needed).
+    effective_min_fallback_hold_ms = (
+        _MIN_FALLBACK_HOLD_MS if min_fallback_hold_ms is None else min_fallback_hold_ms
+    )
     matches, match_type, beats = _drop_surplus_fallback_beats(
-        matches, match_type, beats, flat, duration_ms, _MIN_FALLBACK_HOLD_MS,
+        matches, match_type, beats, flat, duration_ms, effective_min_fallback_hold_ms,
     )
     n = len(beats)
 
@@ -3213,6 +3231,7 @@ def remap_beats_for_short(
         allow_legacy_fallback=True,
         language=language,
         max_hold_ms=_SHORT_VISUAL_MAX_HOLD_MS,
+        min_fallback_hold_ms=_SHORT_MIN_FALLBACK_HOLD_MS,
     )
     if not mapped:
         return []

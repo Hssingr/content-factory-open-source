@@ -321,6 +321,67 @@ class ShortRemapReusePoolTest(unittest.TestCase):
 
         self.assertEqual(beats, [])
 
+    def test_remap_uses_short_form_fallback_floor(self) -> None:
+        # TikTok short-native pacing pass root-cause fix (2026-08-09):
+        # remap_beats_for_short() is always short-form (there is no parent
+        # equivalent of this function), so it must always pass the
+        # short-specific fallback-thinning floor, never the long-form default.
+        rows = [
+            parent_row(
+                0,
+                extras={
+                    "media_url": "cache/parent/0.jpg",
+                    "visual_intent": "usable hallway clue",
+                    "environment": "corridor_interior",
+                    "motif": "doorway",
+                    "visual_type": "action",
+                },
+                flux_prompt="Hallway clue beside a practical lamp, no readable text",
+            ),
+        ]
+
+        def fake_remap_call(**kwargs):
+            return (
+                {
+                    "assignments": [
+                        {
+                            "short_beat_order": 0,
+                            "long_beat_order": 0,
+                            "match_score": 100,
+                            "narration_phrase": "Mara checks the hallway clue near the quiet porch",
+                            "new_image_prompt": "",
+                            "beat_intensity": "medium",
+                        }
+                    ]
+                },
+                {"output_tokens": 120},
+            )
+
+        captured: dict[str, object] = {}
+        real_map = storyboard.map_storyboard_beats_to_timestamps
+
+        def spy_map(*args, **kwargs):
+            captured["min_fallback_hold_ms"] = kwargs.get("min_fallback_hold_ms")
+            return real_map(*args, **kwargs)
+
+        with (
+            patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call),
+            patch.object(storyboard, "map_storyboard_beats_to_timestamps", side_effect=spy_map),
+        ):
+            remap_beats_for_short(
+                short_content=SimpleNamespace(id=uuid.uuid4()),
+                short_voice_script="Mara checks the hallway clue near the quiet porch.",
+                short_audio_file=SimpleNamespace(
+                    duration_ms=3000,
+                    language="en",
+                    whisper_transcript=transcript("Mara checks the hallway clue near the quiet porch"),
+                ),
+                parent_content_id=uuid.uuid4(),
+                db=FakeDb(rows),
+            )
+
+        self.assertEqual(captured["min_fallback_hold_ms"], storyboard._SHORT_MIN_FALLBACK_HOLD_MS)
+
 
 if __name__ == "__main__":
     unittest.main()

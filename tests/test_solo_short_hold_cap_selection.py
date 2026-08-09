@@ -19,6 +19,7 @@ def _run(is_short_episode: bool):
 
     def fake_map(beats, transcript, duration_ms, **kwargs):
         observed["map_cap"] = kwargs["max_hold_ms"]
+        observed["min_fallback_hold_ms"] = kwargs.get("min_fallback_hold_ms")
         return [{"beat_order": 0, "audio_start_ms": 0, "audio_end_ms": duration_ms}]
 
     def fake_cap(beats, *, max_hold_ms, **kwargs):
@@ -63,6 +64,11 @@ def test_solo_short_uses_short_cap_at_mapping_and_final_clamp():
         <= storyboard._SHORT_VISUAL_MAX_HOLD_MS
         for beat in result
     )
+    # TikTok short-native pacing pass root-cause fix (2026-08-09): a Solo
+    # Short's denser target beat count must not be thinned against the
+    # long-form fallback floor — see tests/test_fallback_min_hold_floor.py
+    # for the mechanism this selects.
+    assert observed["min_fallback_hold_ms"] == storyboard._SHORT_MIN_FALLBACK_HOLD_MS
 
 
 def test_parent_still_uses_parent_cap():
@@ -70,4 +76,8 @@ def test_parent_still_uses_parent_cap():
     assert observed["map_cap"] == storyboard._PARENT_VISUAL_MAX_HOLD_MS
     assert observed["apply_cap"] == storyboard._PARENT_VISUAL_MAX_HOLD_MS
     assert observed["log_prefix"] == "PARENT_VISUAL_HOLD_CAP"
+    # Parent long-form mapping must keep using the long-form floor (passing
+    # None means map_storyboard_beats_to_timestamps() falls back to
+    # _MIN_FALLBACK_HOLD_MS internally — see its own default logic).
+    assert observed["min_fallback_hold_ms"] is None
 

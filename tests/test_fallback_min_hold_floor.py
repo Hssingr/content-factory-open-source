@@ -20,6 +20,7 @@ import unittest
 
 from app.agents.agent4_visuals.subagents.storyboard import (
     _MIN_FALLBACK_HOLD_MS,
+    _SHORT_MIN_FALLBACK_HOLD_MS,
     _drop_surplus_fallback_beats,
     _flatten_transcript,
     map_storyboard_beats_to_timestamps,
@@ -60,6 +61,14 @@ class TestSettingsWiring(unittest.TestCase):
     def test_module_constant_reads_from_settings(self):
         self.assertEqual(_MIN_FALLBACK_HOLD_MS, settings.min_fallback_beat_hold_ms)
         self.assertEqual(settings.min_fallback_beat_hold_ms, 1_600)
+
+    def test_short_form_constant_reads_from_settings(self):
+        # TikTok short-native pacing pass root-cause fix (2026-08-09): a
+        # dense short-form target beat count over-thinned against the
+        # long-form floor (live incident, content fbfac459) — this is the
+        # shape-aware override, always < the long-form floor.
+        self.assertEqual(_SHORT_MIN_FALLBACK_HOLD_MS, settings.short_min_fallback_beat_hold_ms)
+        self.assertLess(_SHORT_MIN_FALLBACK_HOLD_MS, _MIN_FALLBACK_HOLD_MS)
 
 
 class TestDropSurplusFallbackBeatsUnit(unittest.TestCase):
@@ -144,6 +153,29 @@ class TestDropSurplusFallbackBeatsUnit(unittest.TestCase):
         )
         self.assertEqual(len(kept_beats), 3)
 
+    def test_lower_floor_retains_more_beats_same_cluster(self):
+        # Live-incident shape (content fbfac459, 2026-08-09): 8 fallback
+        # beats sharing a 4 800 ms gap. At the long-form floor (1 600 ms)
+        # only 2 survive; at the short-form floor (1 000 ms) 3 do — this is
+        # the exact mechanism the root-cause fix changes, isolated from the
+        # rest of the pipeline.
+        flat = _flatten_transcript(_transcript([f"tok{i}" for i in range(20)]))
+        beats = [_beat(0)] + [_beat(k) for k in range(1, 9)] + [_beat(9)]
+        matches = [(0, 0)] + [None] * 8 + [(12, 12)]
+        match_type = ["exact"] + ["fallback"] * 8 + ["exact"]
+
+        _, _, kept_long_form = _drop_surplus_fallback_beats(
+            list(matches), list(match_type), list(beats), flat,
+            duration_ms=8_000, floor_ms=_MIN_FALLBACK_HOLD_MS,
+        )
+        _, _, kept_short_form = _drop_surplus_fallback_beats(
+            list(matches), list(match_type), list(beats), flat,
+            duration_ms=8_000, floor_ms=_SHORT_MIN_FALLBACK_HOLD_MS,
+        )
+        self.assertEqual(len(kept_long_form), 1 + 2 + 1)
+        self.assertEqual(len(kept_short_form), 1 + 3 + 1)
+        self.assertGreater(len(kept_short_form), len(kept_long_form))
+
     def test_zero_floor_disables_thinning(self):
         flat = _flatten_transcript(_transcript([f"tok{i}" for i in range(20)]))
         beats = [_beat(0)] + [_beat(k) for k in range(1, 9)] + [_beat(9)]
@@ -221,6 +253,46 @@ class TestEndToEndClusterThinning(unittest.TestCase):
         # unmatched.
         self.assertTrue(sections[1]["script_text_missing"])
         self.assertTrue(sections[2]["script_text_missing"])
+
+    def test_min_fallback_hold_ms_override_retains_more_beats(self):
+        # Same exact scenario as the test above, but with the short-form
+        # floor passed explicitly — proves map_storyboard_beats_to_timestamps()
+        # actually threads min_fallback_hold_ms through to
+        # _drop_surplus_fallback_beats() rather than only accepting the
+        # parameter and ignoring it.
+        words = [_fill(i) for i in range(30)]
+        for j, w in enumerate("alpha bravo charlie".split()):
+            words[j] = w
+        for j, w in enumerate("delta echo foxtrot".split()):
+            words[12 + j] = w
+
+        beats = [
+            {
+                "beat_order": 0, "start_hint": "alpha bravo charlie",
+                "end_hint": "alpha bravo charlie", "suggested_duration_sec": 3.0,
+                "beat_intensity": "high", "flux_prompt": "p0",
+            },
+        ]
+        beats += [_beat(k, intensity="high") for k in range(1, 9)]
+        beats.append({
+            "beat_order": 9, "start_hint": "delta echo foxtrot",
+            "end_hint": "delta echo foxtrot", "suggested_duration_sec": 3.0,
+            "beat_intensity": "high", "flux_prompt": "p9",
+        })
+
+        sections = map_storyboard_beats_to_timestamps(
+            beats, _transcript(words), duration_ms=len(words) * 400,
+            allow_legacy_fallback=True,
+            min_fallback_hold_ms=_SHORT_MIN_FALLBACK_HOLD_MS,
+        )
+
+        self.assertIsNotNone(sections)
+        # 5 sections (anchor, 3 kept fallback, anchor) instead of the 4 the
+        # long-form floor produces above — one more surviving beat.
+        self.assertEqual(len(sections), 5)
+        for s in sections[:-1]:
+            span = s["audio_end_ms"] - s["audio_start_ms"]
+            self.assertGreaterEqual(span, _SHORT_MIN_FALLBACK_HOLD_MS)
 
 
 if __name__ == "__main__":

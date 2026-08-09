@@ -5388,10 +5388,13 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
 - Even if a bad anchor slips past BOTH guards above, no non-terminal direct-
   storyboard beat may exceed its content-shape ceiling: parents use
   `settings.parent_visual_max_hold_ms` (default 9000 ms), while Solo Shorts
-  use `settings.short_visual_max_hold_ms` (default 3000 ms — lowered from
-  6000 ms by the 2026-08-09 TikTok short-native pacing pass; see the note
-  after the runtime-proof bullet below for the paired density change and the
-  operator directive this revisits). A lowered parent
+  use `settings.short_visual_max_hold_ms` (default 4000 ms — see the note
+  after the runtime-proof bullet below for the full 2026-08-09 TikTok
+  short-native pacing pass root-cause fix: a live run hitting
+  `VISUAL_DENSITY_INVARIANT_FAILED` at an initial 3000 ms attempt, the exact
+  mechanism that caused it, and the three coordinated changes — this cap,
+  `short_visual_beat_seconds_target`, and the new
+  `short_min_fallback_beat_hold_ms` — that fixed it). A lowered parent
   value of 7000 ms (independent review of real
   output, `code_report/8abd7fea_independent_video_output_review.md` finding
   9) was tried and reverted: a real run
@@ -5402,8 +5405,8 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   sanity check and failed the render for both languages. Applied in
   `split_into_beats()` after timestamp mapping
   via `_apply_visual_hold_cap()` — the same shared core the child Short path
-  uses at its tighter `settings.short_visual_max_hold_ms` (3000 ms, same
-  revert history) ceiling —
+  uses at its tighter `settings.short_visual_max_hold_ms` (4000 ms, same
+  revert/root-cause-fix history) ceiling —
   by shortening the over-cap beat and advancing the next existing beat. It
   never creates synthetic beats and never touches audio/subtitle timing; a
   terminal beat with no later beat to absorb the remainder is exempt. Each
@@ -5447,15 +5450,54 @@ pacing compressed into a shorter video — the same slower-than-intended
 character the paired audio pacing pass (§10.3/§10.4) fixed. Three
 `is_short_episode`-scoped changes, all no-ops for parent long-form rendering:
 
-- `settings.short_visual_max_hold_ms` lowered 6000 → 3000 ms (see above) —
-  paired with the density change below specifically so the
-  `beats_after_cleanup * max_hold_ms >= duration_ms` invariant keeps real
-  headroom instead of repeating the zero-headroom mistake the 5000 ms revert
-  documented; this could not be verified against a real production run (no
-  live API calls are permitted for this change, §19.1) — if
-  `VISUAL_DENSITY_INVARIANT_FAILED`/`MICRO_MERGE_FAIL_DISCARD_RATIO` starts
-  firing materially more often for Shorts, raise this back toward
-  4000-5000 ms before lowering `short_visual_beat_seconds_target` further.
+- **Live incident and root-cause fix (same day).** An initial 6000 → 3000 ms
+  attempt at `settings.short_visual_max_hold_ms`, paired only with the
+  density change below, failed its first real live run: content
+  `fbfac459-0afd-4335-bbc4-2bb0dfcb9eaf` (~104.5 s) requested 58 beats via
+  the (then 1.8 s/beat) density target, Claude's 3 sub-batches delivered only
+  40 (two of the three independently undershot their own sub-target by
+  39-58%), and `_drop_surplus_fallback_beats()`'s thinning floor
+  (`min_fallback_beat_hold_ms`, 1600 ms — tuned against the OLD, sparser
+  ~3s/beat target) then dropped 7 more beats from one 8-beat fallback
+  cluster crammed into a 3580 ms real span — landing at 33, two short of the
+  35 the 3000 ms cap required
+  (`VISUAL_DENSITY_INVARIANT_FAILED beats=33 max_hold_ms=3000
+  capacity_ms=99000 duration_ms=104520`), failing the entire content item.
+  Root-caused rather than reverted outright, three coordinated changes:
+    1. **`short_min_fallback_beat_hold_ms`** (new setting, default 1000 ms) —
+       `map_storyboard_beats_to_timestamps()` gained an optional
+       `min_fallback_hold_ms` parameter (defaults to the existing long-form
+       `_MIN_FALLBACK_HOLD_MS`/1600 ms when omitted); short-form callers
+       (`split_into_beats()` when `is_short_episode=True`,
+       `remap_beats_for_short()` always) pass this shape-aware, lower floor
+       instead. 1000 ms is not an arbitrary retune — it matches
+       `INTENSITY_FLOOR_MS["high"]`: a mismatched (fallback) beat is
+       deliberately allowed to hold no *less* time than a legitimately-matched
+       high-intensity beat already can, never less. This directly fixes the
+       over-thinning: the same 8-beat/3580 ms cluster now keeps 3 beats
+       instead of 1 (`tests/test_fallback_min_hold_floor.py`'s
+       `test_lower_floor_retains_more_beats_same_cluster` reproduces the exact
+       arithmetic).
+    2. **`short_visual_beat_seconds_target`** pulled back from 1.8 to 2.2 —
+       requesting 58 beats needed 3 Claude sub-batches
+       (`_MAX_BEATS_PER_BATCH=20`), and two of the three independently
+       undershot their own sub-target by 39-58%; 2.2 s/beat needs ~48 beats
+       for the same video, a smaller absolute request per sub-batch and less
+       compounded under-delivery risk, while still ~35% denser than the 3.0 s
+       long-form-fallback default.
+    3. **`short_visual_max_hold_ms`** set to 4000 (not re-tested at 3000 nor
+       reverted to 6000) — needs only 27 beats for a 104.5 s video, comfortable
+       margin above what even this incident's own beats-before-thinning count
+       (40, before the floor fix) already showed, without repeating the exact
+       same live experiment a third time in immediate succession.
+  Do not lower `short_visual_max_hold_ms` further, or raise
+  `short_visual_beat_seconds_target`'s denominator (lower the target seconds)
+  further, without either a real multi-run sample proving *delivered* (not
+  requested) beat counts hold a real margin above
+  `duration_ms / candidate_cap`, or a further fix to the beat-delivery chain
+  itself (e.g. improving hint uniqueness at high beat density, which this fix
+  does not attempt — it only stops downstream thinning from discarding more
+  of whatever Claude *did* deliver than necessary).
 - **Hook-window hold cap**: `_apply_visual_hold_cap()` gained optional
   `hook_window_ms`/`hook_hold_ms` parameters — any beat whose `audio_start_ms`
   falls before `settings.short_visual_hook_window_ms` (default 3000) is
@@ -5467,13 +5509,14 @@ character the paired audio pacing pass (§10.3/§10.4) fixed. Three
   backstop, exactly like the general cap — never creates a beat, never
   touches audio/subtitle timing.
 - **Denser target beat count**: `split_into_beats()` now selects
-  `settings.short_visual_beat_seconds_target` (default 1.8 s/beat) instead of
-  the format-keyed `_BEAT_SECONDS_BY_FORMAT` fallback (3.0 s/beat) whenever
-  `is_short_episode=True` — roughly twice the beat density of the old
-  short-form default. `_estimate_beat_count()`'s diagnostic log now accepts
-  the caller's already-shape-aware `beat_seconds` instead of silently
-  re-deriving a different (stale, format-only) value. Parent long-form
-  pacing (`youtube_long`, 4.0 s/beat) is untouched.
+  `settings.short_visual_beat_seconds_target` (default 2.2 s/beat — see the
+  live-incident note above for why this shipped at 1.8 and was pulled back
+  the same day) instead of the format-keyed `_BEAT_SECONDS_BY_FORMAT`
+  fallback (3.0 s/beat) whenever `is_short_episode=True` — still ~35% denser
+  than the old short-form default. `_estimate_beat_count()`'s diagnostic log
+  now accepts the caller's already-shape-aware `beat_seconds` instead of
+  silently re-deriving a different (stale, format-only) value. Parent
+  long-form pacing (`youtube_long`, 4.0 s/beat) is untouched.
 - The storyboard prompt's `== Pacing ==` section (`system_prompt.py`,
   `PROMPT_VERSION` 5.6 → 5.7) now states this numerically for short-form
   formats instead of the old flat "one beat every 2-4 seconds": 2-3 distinct
@@ -6490,10 +6533,12 @@ Rules:
 - Child remap MAJOR handling is telemetry only (Elimination Mandate D1.5, `code_report/forensic_output_audit_borrasca_run.md` — supersedes the former roadmap 3.5 / audit G-4.3 deterministic remediation primitive): after `validate_storyboard()` finds child MAJORs, `_run_child_short_visuals()` logs them and proceeds with the beats unchanged. The deleted primitive (`remediate_child_major_storyboard_issues()`) used to strip forbidden/readable-text language and regenerate `flux_prompt` from `visual_intent`/environment/motif for `forbidden_flux_word`/`ai_text_rendering_requested` MAJORs — removed because MAJOR findings never blocked the pipeline either way, so the repair pass added complexity without a provable quality gain. No Claude, Flux, or internal remap retry is invoked (unchanged).
 - Log reuse stats.
 - Child Short visual sections use `settings.short_visual_max_hold_ms` (default
-  3000 ms — see the "Visual hold cap" rules above for the reverted 5000 ms
-  attempt and the 2026-08-09 TikTok short-native pacing pass that lowered it
-  further from 6000 ms) as a maximum non-terminal image hold target after
-  timestamp mapping and micro-beat cleanup, plus an even tighter
+  4000 ms — see the "Visual hold cap" rules above for the reverted 5000 ms
+  attempt and the 2026-08-09 TikTok short-native pacing pass's live-incident
+  root-cause fix, which also introduced the shape-aware
+  `settings.short_min_fallback_beat_hold_ms` fallback-thinning floor) as a
+  maximum non-terminal image hold target after timestamp mapping and
+  micro-beat cleanup, plus an even tighter
   `settings.short_visual_hook_max_hold_ms` (default 1500 ms) for any beat
   starting within `settings.short_visual_hook_window_ms` (default 3000 ms) of
   the Short's start.
@@ -9444,7 +9489,7 @@ Rules:
 - Shorts have their own Whisper.
 - Shorts use remapped parent visual beats.
 - Shorts cap non-terminal visual holds with `settings.short_visual_max_hold_ms`
-  (default 3000 ms) — plus an even tighter `settings.short_visual_hook_max_hold_ms`
+  (default 4000 ms) — plus an even tighter `settings.short_visual_hook_max_hold_ms`
   (default 1500 ms) inside the first `settings.short_visual_hook_window_ms`
   (default 3000 ms) — by advancing the next existing visual beat, without
   changing narration audio or subtitle timing and without creating fake beats.

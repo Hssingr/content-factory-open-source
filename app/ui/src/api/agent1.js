@@ -21,6 +21,19 @@ async function req(method, path, body) {
   return res.json()
 }
 
+// Multipart upload — no Content-Type header (the browser sets the
+// multipart boundary itself); shared by every image-upload endpoint.
+async function uploadFile(path, file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const res = await fetch(`${BASE}${path}`, { method: 'POST', body: formData })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }))
+    throw new Error(err.detail ?? res.statusText)
+  }
+  return res.json()
+}
+
 export const api = {
   // Users
   getMe:               ()           => req('GET',    '/users/me'),
@@ -42,6 +55,24 @@ export const api = {
   activateChannel:     (id)         => req('POST',   `/channels/${id}/activate`),
   deactivateChannel:   (id)         => req('POST',   `/channels/${id}/deactivate`),
   suggestTiming:       (id)         => req('POST',   `/channels/${id}/suggest-timing`),
+
+  // Channel logo + derived watermark (CLAUDE.md §8.9) — optional, set during
+  // the Logo wizard step. Upload accepts immediately; generate produces a
+  // candidate the operator must explicitly accept (or regenerate). The
+  // watermark itself can then be further customized independently of the
+  // logo: replaced with a direct upload, reset back to the derived one, or
+  // have its render-time transparency adjusted.
+  generateChannelLogo: (id)         => req('POST',   `/channels/${id}/logo/generate`),
+  acceptChannelLogo:   (id)         => req('POST',   `/channels/${id}/logo/accept`),
+  deleteChannelLogo:   (id)         => req('DELETE', `/channels/${id}/logo`),
+  uploadChannelLogo:      (id, file) => uploadFile(`/channels/${id}/logo/upload`, file),
+  uploadChannelWatermark: (id, file) => uploadFile(`/channels/${id}/logo/watermark/upload`, file),
+  resetChannelWatermark:  (id)       => req('POST', `/channels/${id}/logo/watermark/reset`),
+  setChannelWatermarkOpacity: (id, opacity) =>
+    req('PUT', `/channels/${id}/logo/watermark-opacity`, { opacity }),
+  // Plain URL builder (not a fetch helper) — used directly as an <img src>.
+  // variant: "original" | "watermark" | "candidate".
+  channelLogoUrl: (id, variant) => `${BASE}/channels/${id}/logo/${variant}`,
 
   // Voices — browse a TTS provider's real voice catalog (paginated, filtered
   // the same way the provider's own platform lets an operator browse it).

@@ -16,6 +16,8 @@ NarrationPov = Literal["third_person", "first_person_storytime"]
 # language. Agent 3 selects between them per content based on the story
 # blueprint's protagonist_gender (see CLAUDE.md §10.3).
 VoiceGender  = Literal["feminine", "masculine"]
+# Channel logo (CLAUDE.md §8.9) — which path produced the accepted logo.
+LogoSource   = Literal["uploaded", "generated"]
 
 
 class ChannelCreate(BaseModel):
@@ -90,6 +92,10 @@ class CredentialSave(BaseModel):
 class VerifyCredential(BaseModel):
     language: str
     platform: str
+
+
+class WatermarkOpacityUpdate(BaseModel):
+    opacity: float
 
 
 # ── Response models ───────────────────────────────────────────────────────────
@@ -169,6 +175,10 @@ class ChannelResponse(BaseModel):
     niche: str
     tone: str
     active: bool
+    logo_path: str | None = None
+    logo_source: LogoSource | None = None
+    logo_watermark_path: str | None = None
+    watermark_opacity: float = 0.55
     config: ChannelConfigResponse | None
     languages: list[LanguageResponse]
     voices: list[VoiceResponse]

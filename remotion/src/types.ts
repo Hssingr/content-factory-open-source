@@ -78,6 +78,20 @@ export interface KaraokeSubtitles {
   captions: KaraokeChunk[];
 }
 
+// ── Watermark ────────────────────────────────────────────────────────────────
+// Channel logo watermark (CLAUDE.md §8.9) — a static, semi-transparent image
+// burned into every render for a channel with a derived logo watermark.
+// Never generated per-video; the same derived PNG is reused across every
+// render for that channel. Present only when the channel has a logo — see
+// remotion_builder._build_watermark_props().
+
+export interface WatermarkData {
+  src:        string;              // relative path, resolved via staticFile()
+  opacity:    number;
+  width_pct:  number;              // fraction of the frame's own width
+  corner:     "bottom_right";      // only supported value today
+}
+
 // ── Composition props ─────────────────────────────────────────────────────────
 
 // Index signature required by Remotion's CalculateMetadataFunction constraint
@@ -99,6 +113,7 @@ export interface MainVideoProps extends RemotionProps {
   // discarded as a hard cut. Absent/undefined for a non-chunked render and
   // for the very first chunk, where there is genuinely nothing before it.
   leading_transition?: Transition;
+  watermark?: WatermarkData;
 }
 
 export interface ShortProps extends RemotionProps {
@@ -113,4 +128,5 @@ export interface ShortProps extends RemotionProps {
   subtitles:    KaraokeSubtitles;
   part_label:   string;
   total_parts:  number;
+  watermark?: WatermarkData;
 }

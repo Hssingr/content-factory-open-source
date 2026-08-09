@@ -2,7 +2,8 @@ import json
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -10,11 +11,11 @@ from app.schemas.channel import (
     ChannelCreate, ChannelUpdate, ChannelResponse,
     ChannelConfigUpsert,
     LanguageEntry, VoiceEntry, SourceEntry, PublishTimingEntry,
-    CredentialSave, VerifyCredential,
+    CredentialSave, VerifyCredential, WatermarkOpacityUpdate,
 )
 from app.services.auth import get_current_user_id
 from app.services import crypto, platform_verifier
-from app.agents.agent1_setup.services import channels as channels_service
+from app.agents.agent1_setup.services import channel_logo, channels as channels_service
 from app.agents.agent1_setup.services.activation_readiness import check_activation_readiness
 
 logger = logging.getLogger(__name__)
@@ -281,3 +282,168 @@ def deactivate_channel(
     channel = channels_service.get_by_id(db, channel_id)
     _or_404(channel, channel_id)
     return channels_service.deactivate(db, channel_id)
+
+
+# ── Channel logo (CLAUDE.md §8.9) ───────────────────────────────────────────
+# Wizard step: upload a file directly, or generate a candidate from channel
+# info and accept/regenerate it. A logo is optional throughout — none of
+# these endpoints are required before activation.
+
+_ALLOWED_LOGO_CONTENT_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+
+
+@router.post("/{channel_id}/logo/generate")
+def generate_channel_logo(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Generate (or regenerate) one logo candidate from the channel's own
+    name/niche/description via a single fal.ai Schnell call. Never touches
+    an already-accepted logo — only POST .../logo/accept does that."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    ok = channel_logo.generate_logo_candidate(channel)
+    if not ok:
+        raise HTTPException(status_code=502, detail="Logo generation failed — try again")
+    return {"candidate_ready": True}
+
+
+@router.post("/{channel_id}/logo/accept", response_model=ChannelResponse)
+def accept_channel_logo(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Promote the current generated candidate to the channel's accepted
+    logo and derive its watermark."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    try:
+        channel_logo.accept_candidate(channel, db)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return channels_service.get_by_id(db, channel_id)
+
+
+@router.post("/{channel_id}/logo/upload", response_model=ChannelResponse)
+async def upload_channel_logo(
+    channel_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Upload a logo file directly — accepted immediately, no candidate
+    step (the operator already chose the exact file)."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    if file.content_type not in _ALLOWED_LOGO_CONTENT_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unsupported image type: {file.content_type}")
+    raw_bytes = await file.read()
+    try:
+        channel_logo.save_uploaded_logo(channel, raw_bytes, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return channels_service.get_by_id(db, channel_id)
+
+
+@router.delete("/{channel_id}/logo", response_model=ChannelResponse)
+def delete_channel_logo(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Remove the channel's logo — a logo is optional; this is how the
+    operator undoes an upload/accept or clears one before setting another."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    channel_logo.clear_logo(channel, db)
+    return channels_service.get_by_id(db, channel_id)
+
+
+@router.post("/{channel_id}/logo/watermark/upload", response_model=ChannelResponse)
+async def upload_channel_watermark(
+    channel_id: uuid.UUID,
+    file: UploadFile = File(...),
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Replace the derived watermark with an operator-supplied image
+    directly — used alongside the opacity slider so the operator can see
+    and change exactly what gets burned into every render, not just the
+    logo it was derived from."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    if file.content_type not in _ALLOWED_LOGO_CONTENT_TYPES:
+        raise HTTPException(status_code=400, detail=f"Unsupported image type: {file.content_type}")
+    raw_bytes = await file.read()
+    try:
+        channel_logo.save_uploaded_watermark(channel, raw_bytes, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return channels_service.get_by_id(db, channel_id)
+
+
+@router.post("/{channel_id}/logo/watermark/reset", response_model=ChannelResponse)
+def reset_channel_watermark(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Undo a custom watermark upload — re-derive from the currently
+    accepted logo."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    try:
+        channel_logo.revert_watermark_to_derived(channel, db)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return channels_service.get_by_id(db, channel_id)
+
+
+@router.put("/{channel_id}/logo/watermark-opacity", response_model=ChannelResponse)
+def set_channel_watermark_opacity(
+    channel_id: uuid.UUID,
+    body: WatermarkOpacityUpdate,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Persist the operator-chosen watermark transparency (0.0-1.0)."""
+    channel = channels_service.get_by_id(db, channel_id)
+    _or_404(channel, channel_id)
+    try:
+        channel_logo.set_watermark_opacity(channel, body.opacity, db)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return channels_service.get_by_id(db, channel_id)
+
+
+def _serve_logo_variant(channel_id: uuid.UUID, variant: str) -> Response:
+    path = channel_logo.read_logo_file(channel_id, variant)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"No {variant} logo image for this channel")
+    return Response(content=path.read_bytes(), media_type="image/png")
+
+
+@router.get("/{channel_id}/logo/original")
+def get_channel_logo_original(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+):
+    return _serve_logo_variant(channel_id, "original")
+
+
+@router.get("/{channel_id}/logo/watermark")
+def get_channel_logo_watermark(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+):
+    return _serve_logo_variant(channel_id, "watermark")
+
+
+@router.get("/{channel_id}/logo/candidate")
+def get_channel_logo_candidate(
+    channel_id: uuid.UUID,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+):
+    return _serve_logo_variant(channel_id, "candidate")

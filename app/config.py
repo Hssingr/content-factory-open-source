@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     # every standalone Short, so it is enabled by default.
     short_part_label_enabled: bool = True
 
+    # Channel logo watermark (CLAUDE.md §8.9) — a static, semi-transparent
+    # overlay burned into every render for a channel with a derived
+    # logo_watermark_path. Never per-video-generated; one derivation reused
+    # across every render for that channel. width_pct is a fraction of the
+    # composition's own frame width, aspect preserved on the image itself.
+    channel_watermark_opacity: float = 0.55
+    channel_watermark_width_pct: float = 0.12
+
     # Agent 4 parent long-form: last-line hold cap after timestamp mapping. Even
     # if every upstream guard (hint proximity window, anchor span sanity) is
     # defeated, no non-terminal parent beat may hold a single image longer than

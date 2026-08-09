@@ -11,6 +11,7 @@ import {
 } from "remotion";
 import { KaraokeSubtitles } from "../components/KaraokeSubtitles";
 import { MediaSection, transitionDurationFrames } from "../components/MediaSection";
+import { Watermark } from "../components/Watermark";
 import { ShortProps } from "../types";
 
 // ── Metadata ──────────────────────────────────────────────────────────────────
@@ -40,6 +41,7 @@ export const Short: React.FC<ShortProps> = ({
   sections,
   subtitles,
   part_label,
+  watermark,
 }) => {
   const { fps } = useVideoConfig();
 
@@ -104,6 +106,8 @@ export const Short: React.FC<ShortProps> = ({
       {part_label && (
         <PartLabel label={part_label} />
       )}
+
+      <Watermark watermark={watermark} format="short" />
     </AbsoluteFill>
   );
 };

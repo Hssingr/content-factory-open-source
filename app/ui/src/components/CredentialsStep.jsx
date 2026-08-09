@@ -38,7 +38,7 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
   if (rows.length === 0) {
     return (
       <StepShell
-        eyebrow="Step 7 — Platform Credentials"
+        eyebrow="Step 8 — Platform Credentials"
         title="No platforms selected"
         subtitle="Go back to Target platforms and select at least one platform before connecting credentials."
         onBack={onBack}
@@ -48,7 +48,7 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
 
   return (
     <StepShell
-      eyebrow="Step 7 — Platform Credentials"
+      eyebrow="Step 8 — Platform Credentials"
       title="Securely connect target platforms"
       subtitle="Save and verify credentials for every platform × language combination. Credentials are Fernet-encrypted before they ever reach the database."
       onBack={onBack}

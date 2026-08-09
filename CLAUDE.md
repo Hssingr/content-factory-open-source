@@ -1356,9 +1356,13 @@ app/ui/src/index.css, app/ui/src/form.css   (full visual reskin — dark purple/
 
 Phase Agent1-V3.5's three-stage structure (`Tab0Discovery.jsx`,
 `Tab1Config.jsx`'s six stacked accordion sections, `Tab2Credentials.jsx`)
-was replaced by a single flattened, one-step-at-a-time wizard with 9 named
-steps: **Mode → Concept → Languages → Voices → Schedule → Sources →
-Platforms → Credentials → Activation**. This was an operator-directed
+was replaced by a single flattened, one-step-at-a-time wizard, originally 9
+named steps including a standalone Sources step. The current step list is
+**Mode → Concept → Languages → Voices → Schedule → Logo → Platforms →
+Credentials → Activation** — still 9 steps, but Sources was folded into
+Concept (`BasicInfoSection.jsx`, per the frontend/backend audit of
+2026-07-30 documented below) and Logo (§8.9) was added in its place, right
+before Platforms. This was an operator-directed
 visual and structural redesign (modeled on an externally supplied
 reference design) — not a new V3.x phase number, since no new backend
 capability, schema, or executable/supported matrix changed. `Tab0Discovery.jsx`,
@@ -2059,6 +2063,178 @@ Rules:
   do not let `VoicePicker.jsx` grow provider-specific branches for basic
   rendering; provider differences belong in the two backend service
   modules, not the shared picker component.
+
+### 8.9 Channel Logo + Derived Watermark
+
+A channel may optionally have a logo, set during Agent 1 setup (the Logo
+wizard step, §8.4 — immediately before Platforms) and reused as a static,
+semi-transparent watermark on every video that channel renders. This is a
+one-time-per-channel, operator-triggered setting — never a per-video
+generation, never an AI-judged quality gate.
+
+Files:
+
+```text
+app/models/channels.py                                    (logo_path/logo_source/logo_watermark_path/watermark_opacity columns)
+alembic/versions/018_add_channel_logo_fields.py
+alembic/versions/019_add_channel_watermark_opacity.py
+app/agents/agent1_setup/services/channel_logo.py           (derivation + generate/accept/upload/clear + watermark upload/reset/opacity)
+app/agents/agent1_setup/routers/channels.py                (POST/DELETE/PUT/GET .../logo/* endpoints)
+app/ui/src/components/tab1/LogoSection.jsx                 (wizard step content — logo + watermark controls)
+app/agents/agent5_render/services/remotion_builder.py      (_build_watermark_props(), threaded into build_main_props()/build_short_props())
+remotion/src/components/Watermark.tsx                      (render-time overlay)
+```
+
+**Data model.** `Channel.logo_path`, `.logo_source` (`"uploaded"` |
+`"generated"`), and `.logo_watermark_path` are all nullable — a channel
+with none renders no watermark. All three are `NULL` together or set
+together; there is no partial state. Paths are relative to
+`settings.media_path`, matching every other media-path convention in this
+codebase (audio/video/thumbnails) — stored as
+`channels/{channel_id}/logo/{original.png|watermark.png}` on disk, and
+served back through a dedicated endpoint (below), never a static file
+mount — this codebase has no general `StaticFiles` mount of `media_path`
+(exposing the whole media tree over HTTP would leak every channel's
+scripts/audio/video, not just logos), so logo bytes are streamed through
+`GET /api/agent1/channels/{id}/logo/{variant}` the same way
+`routers/voices.py`'s voice-preview endpoint already streams synthesized
+audio bytes (`Response(content=..., media_type=...)`), not through a
+filesystem-backed static route. `Channel.watermark_opacity` (`Float`,
+`NOT NULL`, default `0.55`, migration `019`) is independent of the other
+three — it is a real value even before a logo is ever set, so the wizard's
+transparency slider always has something to show.
+
+**Two ways to set a logo** (`app/agents/agent1_setup/services/channel_logo.py`):
+
+- **Upload** — the operator supplies image bytes directly
+  (`POST .../logo/upload`, multipart). Validated (PIL-decodable, ≤8MB,
+  `image/png`|`image/jpeg`|`image/webp`) and accepted immediately — no
+  candidate/accept step, since the operator already chose the exact file.
+  Every accepted logo (uploaded or generated) is re-encoded to PNG for a
+  single, predictable served content-type.
+- **Generate** — `POST .../logo/generate` makes **one fal.ai Schnell call**
+  (via the shared `app.services.flux_client`, CLAUDE.md §7.8/§11.5 — never
+  a second fal.ai integration point) from a deterministic, channel-agnostic,
+  Python-owned prompt template built from the channel's own
+  name/niche/description — no Claude call decides the wording, only fal.ai
+  renders the image. The result is written to a **candidate** file
+  (`channels/{id}/logo/candidate.png`), never to the accepted
+  `logo_path`/`logo_watermark_path` — the operator must explicitly
+  `POST .../logo/accept` to promote it. Calling `.../logo/generate` again
+  ("regenerate") overwrites only the candidate file; an already-accepted
+  logo is untouched until `.../logo/accept` is called again. Each generate
+  call uses a fresh cache-key namespace (`uuid4()`) so a regenerate request
+  always produces a genuinely new image rather than a Flux-cache hit on an
+  identical prompt.
+- `DELETE .../logo` clears all three fields and best-effort removes the
+  on-disk files — a logo is optional throughout; this is how an operator
+  undoes an upload/accept or removes one before setting another.
+
+**Watermark derivation** (`derive_watermark(source_path, dest_path)`) is a
+pure, deterministic, no-network PIL transform, called once at accept/upload
+time (not at every render):
+
+- Source with an alpha channel: every non-transparent pixel is recolored to
+  pure white — the silhouette (alpha shape) is preserved exactly, only
+  color is discarded.
+- Source with no alpha channel: a luminance threshold
+  (`_NO_ALPHA_LUMINANCE_THRESHOLD = 220`) separates a dark mark from a
+  light background — a documented heuristic assuming the common "dark logo
+  on light background" case (same accepted-tradeoff convention as §11.4's
+  storyboard-validator keyword checks and §11B's font-glyph probe). A
+  light-on-dark logo would derive an inverted watermark; the wizard
+  previews the derived result before the operator accepts it, so a bad
+  derivation is caught by a human, not shipped silently.
+- Output is always RGBA, normalized to at most 512px on its longer side
+  (aspect preserved, never upscaled via `Image.thumbnail()`) — re-deriving
+  from the same source is idempotent.
+
+**Watermark customization (post-derivation).** The wizard shows the
+derived watermark composited over a dark, video-frame-like preview tile
+the moment a logo is accepted/uploaded — the operator sees exactly what
+will render before continuing. From there the watermark itself, not just
+the logo, can be independently adjusted, all still self-persisting (no
+"Save" step — every action below commits immediately):
+
+- `POST .../logo/watermark/upload` (`save_uploaded_watermark()`) replaces
+  `logo_watermark_path` with an operator-supplied image directly — no
+  re-derivation, alpha preserved. Requires a logo to already be accepted
+  (`channel.logo_path`); raises `ValueError` → `400` otherwise, since a
+  watermark upload has no channel context to attach to without one.
+  Uploading a *new logo* afterwards still unconditionally re-derives and
+  overwrites whatever watermark was there (accept/upload's existing
+  behavior, unchanged) — a custom watermark survives only until the logo
+  itself changes again.
+- `POST .../logo/watermark/reset` (`revert_watermark_to_derived()`) undoes
+  a custom upload — re-runs `derive_watermark()` from the currently
+  accepted logo. Raises `FileNotFoundError` → `400` if no logo is
+  accepted yet.
+- `PUT .../logo/watermark-opacity` (`set_watermark_opacity()`) persists
+  `Channel.watermark_opacity` (body `{"opacity": float}`, validated to
+  `0.0-1.0`, `ValueError` → `400` outside that range). Independent of
+  whether a logo exists yet — it is a plain channel preference.
+
+`LogoSection.jsx`'s transparency slider is a two-speed control: dragging it
+updates the preview `<img>`'s CSS `opacity` instantly from local React
+state (zero network round trips while dragging), and only calls
+`setChannelWatermarkOpacity()` on release (`onMouseUp`/`onTouchEnd`/
+`onKeyUp`) — the operator always sees a live, accurate preview of "how it
+will appear in the video" while choosing a level, without spamming the API
+per pixel of drag.
+
+**Render-time overlay.** `remotion_builder._build_watermark_props()`
+builds `{"src", "opacity", "width_pct", "corner": "bottom_right"}` from
+`Channel.logo_watermark_path` (already relative to `media_path`, needing
+no further resolution) plus `Channel.watermark_opacity` (the operator's own
+per-channel choice — `video.py`'s `_process_language()` resolves it via
+`getattr(channel, "watermark_opacity", None)`, falling back to
+`settings.channel_watermark_opacity` only when the channel has no value at
+all, e.g. a test fixture without the column) and one settings constant
+(`settings.channel_watermark_width_pct` default `0.12`, `app/config.py` —
+size is not operator-configurable, only transparency is), and adds it to
+the props JSON only when the channel has a logo —
+`build_main_props()`/`build_short_props()` both accept optional
+`watermark_path`/`watermark_opacity` parameters, threaded from `video.py`'s
+`_process_language()`. `Watermark.tsx` is the single, format-agnostic
+Remotion component both `MainVideo.tsx` and `Short.tsx` mount: a static
+`<Img>` (no `useCurrentFrame`, no per-frame computation), bottom-right,
+inset from the right edge, with its vertical position computed to sit
+**above** whichever subtitle track's own safe-zone applies to that
+composition (`StandardSubtitles.tsx`'s 6% `paddingBottom` for `MainVideo`,
+`KaraokeSubtitles.tsx`'s 39.8% for `Short` — the same constants those
+components already use, mirrored in `Watermark.tsx` rather than imported,
+since neither subtitle component exports them) plus a small extra
+clearance, so platform UI and captions never cover it.
+
+Rules:
+
+- Do not add a second fal.ai integration point for logo generation — it
+  must go through `app.services.flux_client.generate_beat_image()`, exactly
+  like Agent 6's thumbnail generation (§7.8/§11.5/§11B).
+- Watermark derivation is triggered only at accept/upload time (logo) or
+  explicit reset time (watermark) — never re-derive it per render or per
+  beat. `remotion_builder.py` only ever reads the already-derived
+  `logo_watermark_path`; it never calls `derive_watermark()` itself.
+- A channel with no logo must render with zero watermark props emitted
+  (the `"watermark"` key is omitted entirely from the props JSON, not set
+  to `null`) — `Watermark.tsx` also independently no-ops on an
+  absent/empty `src`, a defense-in-depth pair, not a single point of
+  failure.
+- Do not add a corner value other than `"bottom_right"` without extending
+  both `_build_watermark_props()`'s schema and `Watermark.tsx`'s offset
+  table together — the two must never drift.
+- Do not mount `settings.media_path` as a general static file server to
+  simplify logo preview — serve logo bytes only through the dedicated
+  `GET .../logo/{variant}` endpoint, matching the voice-preview precedent
+  and avoiding exposing the rest of the media tree.
+- `opacity` is a per-channel `Channel.watermark_opacity` value, not a
+  global constant — `settings.channel_watermark_opacity` is a fallback
+  default only (used for the migration's `server_default` and for a
+  channel object with no value at all), never the value actually rendered
+  for a channel that has set its own.
+- Treat `0.0 <= opacity <= 1.0` as falsy-safe: `0.0` is a legitimate
+  (if unusual) fully-transparent choice — check `is not None`, never rely
+  on Python truthiness, when resolving a channel's opacity.
 
 ---
 
@@ -6988,6 +7164,9 @@ Rules:
 - Fail fast (`ValueError`) if the last section end or last caption end
   drifts from `duration_ms` by more than 2% — see
   `_assert_timeline_alignment` below (roadmap 2b / audit P0-2).
+- Accepts optional `watermark_path`/`watermark_opacity` (the caller's
+  `channel.logo_watermark_path`/`.watermark_opacity`) and emits a
+  `"watermark"` props key only when `watermark_path` is non-empty — see §8.9.
 
 #### `build_short_props`
 
@@ -7009,6 +7188,9 @@ Rules:
 - Fail fast (`ValueError`) if the last section end or last filtered caption
   end drifts from `duration_ms` (= `end_ms − start_ms`) by more than 2% —
   see `_assert_timeline_alignment` below (roadmap 2b / audit P0-2).
+- Accepts optional `watermark_path`/`watermark_opacity` (the caller's
+  `channel.logo_watermark_path`/`.watermark_opacity`) and emits a
+  `"watermark"` props key only when `watermark_path` is non-empty — see §8.9.
 
 **Part-label suppression for single-part Shorts (Finding E, output_mode
 `shorts_only` roadmap):** `build_short_props()` itself just passes

@@ -166,7 +166,7 @@ export default function ActivationStep({ channelId, proposal, active, onBack, on
 
   return (
     <div className="step-shell">
-      <span className="step-shell-eyebrow">Step 8 — Final Activation</span>
+      <span className="step-shell-eyebrow">Step 9 — Final Activation</span>
       <h2 className="step-shell-title">Ready to launch this channel?</h2>
       <p className="step-shell-subtitle">
         The backend verifies every requirement before activating. Resolve any items below first.

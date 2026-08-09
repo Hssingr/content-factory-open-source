@@ -352,6 +352,12 @@ def _process_language(
     media_root = Path(settings.media_path).resolve()
     props_dir  = media_root / "remotion_props"
     render_fmt = "short" if is_short_episode else "main"
+    # 0.0 is a legitimate (if unusual) fully-transparent choice — check for
+    # None explicitly rather than falling back on falsy-ness.
+    _channel_opacity = getattr(channel, "watermark_opacity", None)
+    watermark_opacity = (
+        _channel_opacity if _channel_opacity is not None else settings.channel_watermark_opacity
+    )
 
     logger.info(
         "Agent5 [RENDER_START] language=%s content=%s "
@@ -460,6 +466,8 @@ def _process_language(
             audio_file_path=audio.file_path,
             short=short_dict,
             karaoke_subtitles=karaoke_subs,
+            watermark_path=getattr(channel, "logo_watermark_path", None),
+            watermark_opacity=watermark_opacity,
         )
     else:
         # Parent content — MainVideo.tsx (16:9, 1920×1080)
@@ -478,6 +486,8 @@ def _process_language(
             sections=beats,
             standard_subtitles=standard_subs,
             karaoke_subtitles=karaoke_subs,
+            watermark_path=getattr(channel, "logo_watermark_path", None),
+            watermark_opacity=watermark_opacity,
         )
 
     # ── PRE_RENDER_ASSET_AUDIT — local images only ────────────────────────────

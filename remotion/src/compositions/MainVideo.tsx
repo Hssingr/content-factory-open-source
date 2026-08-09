@@ -9,6 +9,7 @@ import {
 } from "remotion";
 import { MediaSection, transitionDurationFrames } from "../components/MediaSection";
 import { StandardSubtitles } from "../components/StandardSubtitles";
+import { Watermark } from "../components/Watermark";
 import { MainVideoProps } from "../types";
 
 export const mainVideoCalculateMetadata: CalculateMetadataFunction<MainVideoProps> = ({
@@ -26,6 +27,7 @@ export const MainVideo: React.FC<MainVideoProps> = ({
   sections,
   subtitles,
   leading_transition,
+  watermark,
 }) => {
   const { fps } = useVideoConfig();
   const audioSrc = staticFile(audio_file);
@@ -82,6 +84,8 @@ export const MainVideo: React.FC<MainVideoProps> = ({
       {subtitles.captions.length > 0 && (
         <StandardSubtitles captions={subtitles.captions} />
       )}
+
+      <Watermark watermark={watermark} format="main" />
     </AbsoluteFill>
   );
 };

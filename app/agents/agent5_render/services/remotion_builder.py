@@ -144,6 +144,34 @@ def _assert_timeline_alignment(
         )
 
 
+def _build_watermark_props(
+    watermark_path: str | None,
+    opacity: float = settings.channel_watermark_opacity,
+) -> dict | None:
+    """Build the ``watermark`` props block for a channel's derived logo
+    watermark (CLAUDE.md §8.9), or None when the channel has no logo.
+
+    ``watermark_path`` is already relative to media_path (the same
+    convention ``Channel.logo_watermark_path`` is stored in —
+    ``channels/{id}/logo/watermark.png``), so it needs no further
+    resolution before being handed to Remotion's ``staticFile()``, unlike
+    ``audio_file_path`` (an absolute filesystem path) above.
+
+    ``opacity`` is the operator-chosen transparency
+    (``Channel.watermark_opacity``, set from the Logo wizard step's live
+    slider) — callers pass it explicitly; the ``settings`` default here is
+    only a fallback for a caller that has no channel context.
+    """
+    if not watermark_path:
+        return None
+    return {
+        "src": watermark_path,
+        "opacity": opacity,
+        "width_pct": settings.channel_watermark_width_pct,
+        "corner": "bottom_right",
+    }
+
+
 def _audio_rel(audio_file_path: str) -> str:
     """Return audio_file_path relative to media_path (for Remotion staticFile)."""
     media_root = Path(settings.media_path).resolve()
@@ -162,6 +190,8 @@ def build_main_props(
     sections: list[dict],
     standard_subtitles: list[dict],
     karaoke_subtitles: list[dict],
+    watermark_path: str | None = None,
+    watermark_opacity: float = settings.channel_watermark_opacity,
 ) -> str:
     """Write the main video props JSON and return the file path.
 
@@ -173,6 +203,10 @@ def build_main_props(
         sections:            All validated + media-enriched sections.
         standard_subtitles:  Caption chunks for the 16:9 video.
         karaoke_subtitles:   Karaoke chunks (kept for future use; not embedded here).
+        watermark_path:      Channel.logo_watermark_path, or None for a
+                              channel with no logo (CLAUDE.md §8.9).
+        watermark_opacity:   Channel.watermark_opacity — ignored when
+                              watermark_path is empty.
 
     Returns:
         Absolute path to the written props JSON file.
@@ -198,6 +232,9 @@ def build_main_props(
         ),
         "subtitles": {"style": "standard", "captions": standard_subtitles},
     }
+    watermark = _build_watermark_props(watermark_path, watermark_opacity)
+    if watermark:
+        props["watermark"] = watermark
 
     _write_json(file_path, props)
     logger.info("Main props written: %s", file_path)
@@ -210,6 +247,8 @@ def build_short_props(
     audio_file_path: str,
     short: dict,
     karaoke_subtitles: list[dict],
+    watermark_path: str | None = None,
+    watermark_opacity: float = settings.channel_watermark_opacity,
 ) -> str:
     """Write a props JSON file for a single Short and return the file path.
 
@@ -219,6 +258,10 @@ def build_short_props(
         audio_file_path:     Absolute path to the language audio file.
         short:               Short segment dict with short_index, start_ms, end_ms, sections, etc.
         karaoke_subtitles:   All karaoke captions (filtered to this Short's window).
+        watermark_path:      Channel.logo_watermark_path, or None for a
+                              channel with no logo (CLAUDE.md §8.9).
+        watermark_opacity:   Channel.watermark_opacity — ignored when
+                              watermark_path is empty.
 
     Returns:
         Absolute path to the written props JSON file.
@@ -259,6 +302,9 @@ def build_short_props(
         "part_label":  short.get("part_label", ""),
         "total_parts": short.get("total_parts", 1),
     }
+    watermark = _build_watermark_props(watermark_path, watermark_opacity)
+    if watermark:
+        props["watermark"] = watermark
 
     _write_json(file_path, props)
     logger.info("Short %d props written: %s", short_index, file_path)

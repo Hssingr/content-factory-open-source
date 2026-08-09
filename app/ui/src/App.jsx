@@ -12,6 +12,7 @@ import BasicInfoSection from './components/tab1/BasicInfoSection'
 import LanguagesSection from './components/tab1/LanguagesSection'
 import VoicesSection from './components/tab1/VoicesSection'
 import ScheduleSection from './components/tab1/ScheduleSection'
+import LogoSection from './components/tab1/LogoSection'
 import PlatformsSection from './components/tab1/PlatformsSection'
 import { OUTPUT_MODE_PLATFORM_RESTRICTIONS } from './constants'
 
@@ -21,6 +22,7 @@ const STEPS = [
   { id: 'languages',   label: 'Languages' },
   { id: 'voices',      label: 'Voices' },
   { id: 'schedule',    label: 'Schedule' },
+  { id: 'logo',        label: 'Logo' },
   { id: 'platforms',   label: 'Platforms' },
   { id: 'credentials', label: 'Credentials' },
   { id: 'activation',  label: 'Activation' },
@@ -173,7 +175,11 @@ export default function App() {
         // timings) is the earliest reliable signal that Schedule was
         // actually completed, since it's the step that follows it.
         const hasTimings = Array.isArray(ch.publish_timings) && ch.publish_timings.length > 0
-        if (uniquePlatforms.length > 0 || hasTimings) next.add('schedule')
+        // The Logo step is optional and has no data of its own to check —
+        // reaching Schedule-completion in a prior session structurally
+        // implies the operator already passed through it (set a logo or
+        // skipped it), since it comes immediately after.
+        if (uniquePlatforms.length > 0 || hasTimings) { next.add('schedule'); next.add('logo') }
         if (uniquePlatforms.length > 0) next.add('platforms')
         // Bug fix: an existing channel whose saved credentials are all
         // already verified (which is guaranteed true for any active
@@ -370,8 +376,16 @@ export default function App() {
       await api.upsertTimings(channelId, entries)
     }
     markDone('schedule')
-    setCurrentStep('platforms')
+    setCurrentStep('logo')
   })
+
+  // Logo is optional and self-persisting (each action in LogoSection calls
+  // its own API endpoint immediately) — Next just advances, whether or not
+  // a logo was set.
+  const handleLogo = () => {
+    markDone('logo')
+    setCurrentStep('platforms')
+  }
 
   const handlePlatforms = () => {
     markDone('platforms')
@@ -479,6 +493,7 @@ export default function App() {
     { id: 'languages', label: 'Languages configured', done: completedSteps.includes('languages') },
     { id: 'voices', label: 'Voices configured', done: completedSteps.includes('voices') },
     { id: 'schedule', label: 'Schedule calibrated', done: completedSteps.includes('schedule') },
+    { id: 'logo', label: 'Logo configured (optional)', done: completedSteps.includes('logo') },
     { id: 'platforms', label: 'Platforms selected', done: completedSteps.includes('platforms') },
     { id: 'credentials', label: 'Credentials verified', done: completedSteps.includes('credentials') },
   ]
@@ -614,12 +629,25 @@ export default function App() {
             </StepShell>
           )}
 
+          {currentStep === 'logo' && (
+            <StepShell
+              eyebrow="Step 6 — Channel Logo"
+              title="Add a channel logo"
+              subtitle="Optional — used to watermark every video this channel renders."
+              onBack={() => setCurrentStep('schedule')}
+              onNext={handleLogo}
+              error={error}
+            >
+              <LogoSection channelId={channelId} />
+            </StepShell>
+          )}
+
           {currentStep === 'platforms' && (
             <StepShell
-              eyebrow="Step 6 — Target platforms"
+              eyebrow="Step 7 — Target platforms"
               title="Select target platforms"
               subtitle="Each platform selected here gets its own credential row in the next step, per language."
-              onBack={() => setCurrentStep('schedule')}
+              onBack={() => setCurrentStep('logo')}
               onNext={handlePlatforms}
               nextDisabled={platforms.length === 0}
             >

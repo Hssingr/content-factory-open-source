@@ -11,6 +11,7 @@ const STEP_CONTEXT = {
   languages: 'Every active language gets its own scripts, audio, and captions end to end — Agent 2 and Agent 3 generate a complete, independent set per language, not a translation pass after the fact.',
   voices: 'Provider, model, and voice ID are configured independently per publishing language and used directly by Agent 3’s TTS step.',
   schedule: 'Cadence, Shorts policy, and the V3 content/script/output mode fields all feed the scheduler and Agent 2’s discovery loop. Suggest timing asks Claude for an optimal publish schedule once your languages are saved.',
+  logo: 'Optional — upload an image or generate one from your channel info. A logo is watermarked, semi-transparent, onto every video this channel renders.',
   sources: 'Content sources are where Agent 2 actually pulls candidate stories from. At least one is required when Script source is Reddit (the only executable source today).',
   platforms: 'Select every platform this channel should publish to. Each platform you pick here gets its own credential row in the next step, per language.',
   credentials: 'Every platform you selected needs verified credentials before the channel can activate — credentials are encrypted before they ever reach the database (see CLAUDE.md §30).',

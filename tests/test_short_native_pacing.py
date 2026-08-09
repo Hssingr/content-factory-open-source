@@ -11,17 +11,16 @@ Covers the narration (Agent 3 TTS) side of the pass:
     (real ffmpeg — synthesizes audio with a known silence gap and
     independently re-measures the result, never mocks the effect)
   - narration speed is multiplied by settings.short_tts_speed_multiplier for
-    every TTS model that exposes real speed control (ElevenLabs non-v3,
-    Cartesia sonic-3/3.5 generation_config), is left untouched for eleven_v3
-    (no numeric speed control exists), and steps Cartesia sonic-2's legacy
-    string-enum speed up one tier instead
+    every ElevenLabs model that exposes real speed control (non-v3), and is
+    left untouched for eleven_v3 (no numeric speed control exists)
 
 Visual (Agent 4 storyboard) hook-window/hold-cap coverage lives in
 tests/test_parent_visual_hold_cap.py; this file does not duplicate it.
 
 Per CLAUDE.md §19.1: no live API calls. Real ffmpeg is used for the audio
 tests (matching tests/test_tier1_audio_continuity.py's convention); only the
-paid Cartesia/ElevenLabs SDK imports are stubbed.
+paid ElevenLabs SDK imports are stubbed. ElevenLabs is this pipeline's sole
+TTS provider (CLAUDE.md §2/§10.3).
 """
 
 from __future__ import annotations
@@ -183,7 +182,7 @@ class CompressInteriorSilenceShapeAwareTest(unittest.TestCase):
 
 
 class SpeedMultiplierTest(unittest.TestCase):
-    """ElevenLabs/Cartesia speed resolution honors settings.short_tts_speed_multiplier."""
+    """ElevenLabs speed resolution honors settings.short_tts_speed_multiplier."""
 
     def _voice(self, **overrides):
         base = dict(
@@ -220,38 +219,6 @@ class SpeedMultiplierTest(unittest.TestCase):
             baseline = tts._resolve_voice_settings(self._voice())
             boosted = tts._resolve_voice_settings(self._voice(), is_short_episode=True)
         self.assertAlmostEqual(boosted["speed"], baseline["speed"], places=6)
-
-    def test_cartesia_generation_config_speed_gets_multiplier(self):
-        cv = self._voice(tts_model="sonic-3.5", speed_override=None)
-        with patch.object(settings, "short_tts_speed_multiplier", 1.10):
-            baseline = tts._resolve_cartesia_numeric_speed(cv, "normal")
-            boosted = tts._resolve_cartesia_numeric_speed(cv, "normal", is_short_episode=True)
-        self.assertAlmostEqual(boosted, min(tts._CARTESIA_NUMERIC_SPEED_MAX, baseline * 1.10), places=6)
-
-    def test_cartesia_legacy_speed_steps_up_one_tier(self):
-        cv = self._voice(tts_model="sonic-2")
-        with patch.object(settings, "short_tts_speed_multiplier", 1.10):
-            long_form_kwargs = tts._build_cartesia_tts_kwargs(
-                tts_model="sonic-2", transcript="hi", voice_id="v1",
-                channel_voice=cv, emotion="neutral", speed_profile="normal",
-            )
-            short_kwargs = tts._build_cartesia_tts_kwargs(
-                tts_model="sonic-2", transcript="hi", voice_id="v1",
-                channel_voice=cv, emotion="neutral", speed_profile="normal",
-                is_short_episode=True,
-            )
-        self.assertEqual(long_form_kwargs["_experimental_voice_controls"]["speed"], "normal")
-        self.assertEqual(short_kwargs["_experimental_voice_controls"]["speed"], "fast")
-
-    def test_cartesia_legacy_speed_unaffected_when_multiplier_disabled(self):
-        cv = self._voice(tts_model="sonic-2")
-        with patch.object(settings, "short_tts_speed_multiplier", 1.0):
-            short_kwargs = tts._build_cartesia_tts_kwargs(
-                tts_model="sonic-2", transcript="hi", voice_id="v1",
-                channel_voice=cv, emotion="neutral", speed_profile="normal",
-                is_short_episode=True,
-            )
-        self.assertEqual(short_kwargs["_experimental_voice_controls"]["speed"], "normal")
 
 
 if __name__ == "__main__":

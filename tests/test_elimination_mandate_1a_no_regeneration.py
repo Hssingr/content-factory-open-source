@@ -74,8 +74,8 @@ class TestSectionGenerationNeverRetries(unittest.TestCase):
                 visual_intent_accumulator={"avoid_repeating": []},
                 channel=_Channel(),
                 script_format="youtube_long",
-                tts_model="sonic-2",
-                tts_provider="cartesia",
+                tts_model="eleven_v3",
+                tts_provider="elevenlabs",
                 audio_tags_enabled=False,
                 check_hook=True,
             )
@@ -101,8 +101,8 @@ class TestSectionGenerationNeverRetries(unittest.TestCase):
                 visual_intent_accumulator={"avoid_repeating": []},
                 channel=_Channel(),
                 script_format="youtube_long",
-                tts_model="sonic-2",
-                tts_provider="cartesia",
+                tts_model="eleven_v3",
+                tts_provider="elevenlabs",
                 audio_tags_enabled=False,
                 check_hook=True,
             )
@@ -138,7 +138,7 @@ class TestGenerateScriptSectionsNoNarrativeRetry(unittest.TestCase):
                 "Sam hears the sound from the mine every night.", suggests_outro=True
             )
 
-        channel_voice = SimpleNamespace(tts_model="sonic-2", provider="cartesia")
+        channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
         with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
             scripts.generate_script_sections(
@@ -179,7 +179,7 @@ class TestGenerateScriptSectionsNoNarrativeRetry(unittest.TestCase):
                 "Sam hears the sound from the mine every night.", suggests_outro=True
             )
 
-        channel_voice = SimpleNamespace(tts_model="sonic-2", provider="cartesia")
+        channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
         with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured), \
              self.assertLogs("app.agents.agent2_discovery.services.scripts", level="WARNING") as log_ctx:
@@ -222,7 +222,7 @@ class TestShortScriptGenerationNeverRetries(unittest.TestCase):
             calls["n"] += 1
             return {"title": "Part 1", "voice_script": over_cap_overlapping}
 
-        channel_voice = SimpleNamespace(tts_model="sonic-2", provider="cartesia")
+        channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
         with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured), \
              self.assertLogs("app.agents.agent2_discovery.services.scripts", level="WARNING") as log_ctx:
@@ -259,7 +259,7 @@ class TestShortScriptGenerationNeverRetries(unittest.TestCase):
             calls["n"] += 1
             raise RuntimeError("simulated API failure")
 
-        channel_voice = SimpleNamespace(tts_model="sonic-2", provider="cartesia")
+        channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
         with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
             result = scripts._generate_short_script(

@@ -13,18 +13,16 @@ Agent 3 pacing-tag stacking, with no pause bound anywhere.
   `[dramatic pause]` onto a section that already carries an authored v3 tag.
 
 Per CLAUDE.md §19.1: no live API calls — the only faked boundary is the paid
-cartesia SDK (the integration test's WAVs are real, locally synthesized).
+ElevenLabs SDK (the pipeline's sole TTS provider, CLAUDE.md §2/§10.3; the
+integration test's mp3 chunks are real, locally synthesized via ffmpeg).
 """
 
 from __future__ import annotations
 
-import math
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -138,32 +136,17 @@ class CompressInteriorSilenceTest(unittest.TestCase):
 
 # ── R1: generate_audio() integration — compression BEFORE boundaries ────────
 
-class _FakeTTSWithSilence:
-    """Fake cartesia client whose WAVs carry a real interior dead gap:
-    1.0s tone + 2.0s digital silence + 1.0s tone per section."""
+class _FakeElevenLabsConvertWithSilence:
+    """Fake ElevenLabs client.text_to_speech whose mp3 chunks carry a real
+    interior dead gap: 1.0s tone + 2.0s digital silence + 1.0s tone per
+    section."""
 
     def __init__(self):
         self.calls: list[dict] = []
 
-    def bytes(self, **kwargs):
+    def convert(self, **kwargs):
         self.calls.append(kwargs)
-        sample_rate = 22_050
-        frames = bytearray()
-        for kind, secs in (("tone", 1.0), ("silence", 2.0), ("tone", 1.0)):
-            n = int(sample_rate * secs)
-            for i in range(n):
-                if kind == "tone":
-                    sample = int(12_000 * math.sin(2.0 * math.pi * 330.0 * i / sample_rate))
-                else:
-                    sample = 0
-                frames.extend(struct.pack("<h", sample))
-        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
-            with wave.open(tmp.name, "wb") as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(sample_rate)
-                wav_file.writeframes(bytes(frames))
-            return Path(tmp.name).read_bytes()
+        return [_make_pattern_mp3([("tone", 1.0), ("silence", 2.0), ("tone", 1.0)], freq=330.0)]
 
 
 class GenerateAudioSilenceCompressionIntegrationTest(unittest.TestCase):
@@ -172,18 +155,14 @@ class GenerateAudioSilenceCompressionIntegrationTest(unittest.TestCase):
         compressed BEFORE concat and BEFORE _compute_section_boundaries(), so
         each persisted section span reflects the compressed audio — not the
         raw 4.0s the provider returned."""
-        fake = _FakeTTSWithSilence()
-        sys.modules["cartesia"] = SimpleNamespace(
-            Cartesia=lambda api_key=None: SimpleNamespace(tts=fake)
-        )
-        sys.modules["cartesia.tts"] = SimpleNamespace(
-            TTS=SimpleNamespace(bytes=lambda self, **kwargs: b"")
-        )
+        fake_convert = _FakeElevenLabsConvertWithSilence()
+        fake_client = SimpleNamespace(text_to_speech=fake_convert)
 
         voice = SimpleNamespace(
-            provider="cartesia", voice_id="voice-test", tts_model="sonic-2",
+            provider="elevenlabs", voice_id="voice-test", tts_model="eleven_v3",
             emotion="dramatic", speed_profile="normal", speed_override=None,
-            cartesia_pronunciation_dict_id=None,
+            v3_stability_preset="natural", stability_override=None,
+            similarity_override=None, style_override=None, use_speaker_boost=True,
         )
         script = "\n".join([
             "[INTRO]",
@@ -192,9 +171,14 @@ class GenerateAudioSilenceCompressionIntegrationTest(unittest.TestCase):
             "The house was silent after that.",
         ])
 
-        audio_bytes, boundaries = tts.generate_audio(script, voice, is_short_episode=False)
+        original_get_client = tts.get_client
+        tts.get_client = lambda: fake_client
+        try:
+            audio_bytes, boundaries = tts.generate_audio(script, voice, is_short_episode=False)
+        finally:
+            tts.get_client = original_get_client
 
-        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(len(fake_convert.calls), 2)
         final_ms = tts._measure_mp3_bytes_duration_ms(audio_bytes)
         # Two 4.0s chunks compressed to ~2.65s each + 0.08s pad ≈ 5.4s —
         # raw (uncompressed) would be ~8.1s.

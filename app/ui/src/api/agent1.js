@@ -74,19 +74,14 @@ export const api = {
   // variant: "original" | "watermark" | "candidate".
   channelLogoUrl: (id, variant) => `${BASE}/channels/${id}/logo/${variant}`,
 
-  // Voices — browse a TTS provider's real voice catalog (paginated, filtered
-  // the same way the provider's own platform lets an operator browse it).
+  // Voices — browse ElevenLabs' real voice catalog (paginated, filtered the
+  // same way ElevenLabs' own Voice Library lets an operator browse it).
   getVoices: (params) => {
     const query = new URLSearchParams(
       Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''))
     )
     return req('GET', `/voices?${query.toString()}`)
   },
-  // Some providers (Cartesia) return no static preview sample at all — this
-  // is a plain URL (not a fetch helper) meant to be used directly as an
-  // <audio>/Audio() src, which live-synthesizes a short preview clip on GET.
-  previewVoiceUrl: (provider, voiceId) =>
-    `${BASE}/voices/preview?provider=${encodeURIComponent(provider)}&voice_id=${encodeURIComponent(voiceId)}`,
 
   // AI suggestions
   suggest:             (field, ctx) => req('POST',   '/suggest', { field, context: ctx }),

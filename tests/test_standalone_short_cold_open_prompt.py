@@ -62,7 +62,7 @@ def test_real_short_script_call_can_repair_context_dependent_plan_hook():
         "cliffhanger": "Who caused it?",
     }
     channel = SimpleNamespace(niche="history", tone="tense")
-    voice = SimpleNamespace(tts_model="sonic-3.5", provider="cartesia")
+    voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
     with patch.object(
         system_prompt, "call_claude_structured", return_value=response,

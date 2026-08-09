@@ -423,11 +423,11 @@ def generate_multilingual_scripts(
             )
 
         lang_voice: ChannelVoice | None = voice_map.get(lang)
-        lang_model    = lang_voice.tts_model if lang_voice else "sonic-2"
-        lang_provider = lang_voice.provider if lang_voice else "cartesia"
+        lang_model    = lang_voice.tts_model if lang_voice else "eleven_v3"
+        lang_provider = lang_voice.provider if lang_voice else "elevenlabs"
         if not lang_voice:
             logger.info(
-                "No ChannelVoice for lang=%s in channel %s — using cartesia/sonic-2",
+                "No ChannelVoice for lang=%s in channel %s — using elevenlabs/eleven_v3",
                 lang, channel.id,
             )
 
@@ -1357,8 +1357,8 @@ def _build_section_generation_context(
         else _MIN_BODY_SECTIONS
     )
     return {
-        "tts_model": channel_voice.tts_model if channel_voice else "sonic-2",
-        "tts_provider": channel_voice.provider if channel_voice else "cartesia",
+        "tts_model": channel_voice.tts_model if channel_voice else "eleven_v3",
+        "tts_provider": channel_voice.provider if channel_voice else "elevenlabs",
         "major_turns": major_turns,
         "max_body": max_body,
         "min_body_for_blueprint": min_body_for_blueprint,

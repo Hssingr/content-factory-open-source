@@ -1,7 +1,7 @@
 """Runtime proof for roadmap 5.1 titled-section TTS delivery.
 
 No external APIs are called. These tests exercise the real deterministic
-section parser and delivery selector used before Cartesia requests are built.
+section parser and delivery selector used before ElevenLabs requests are built.
 """
 
 from __future__ import annotations

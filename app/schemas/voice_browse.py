@@ -2,8 +2,8 @@ from pydantic import BaseModel
 
 
 class VoiceSummary(BaseModel):
-    """One provider voice-catalog entry, normalized across Cartesia/ElevenLabs
-    so the frontend voice browser can render either provider identically."""
+    """One ElevenLabs voice-catalog entry (the pipeline's sole TTS provider,
+    CLAUDE.md §2/§10.3)."""
     voice_id: str
     name: str
     description: str = ""
@@ -18,7 +18,6 @@ class VoiceSummary(BaseModel):
 class VoiceBrowseResponse(BaseModel):
     voices: list[VoiceSummary]
     has_more: bool
-    # Opaque pagination token — echo back as the next request's `cursor` param.
-    # Meaning differs per provider (a Cartesia voice ID vs. an ElevenLabs page
-    # number) but callers never need to interpret it themselves.
+    # Opaque pagination token — echo back as the next request's `cursor` param
+    # (an ElevenLabs page number). Callers never need to interpret it themselves.
     next_cursor: str | None = None

@@ -268,6 +268,23 @@ def run_audio_generation(content_id: uuid.UUID, db: Session) -> bool:
             logger.warning("No voice configured for lang=%s — skipping", lang)
             continue
 
+        # Phase 0 (ElevenLabs-only) legacy-data safety net: ElevenLabs is the
+        # pipeline's sole audio-generation provider now (CLAUDE.md §2/§10.3).
+        # A pre-existing ChannelVoice row may still carry a stale provider
+        # value from before Cartesia support was removed — a persisted
+        # Cartesia voice ID is meaningless to ElevenLabs, and silently
+        # reassigning it to a guessed ElevenLabs voice would violate this
+        # codebase's "Voice IDs are operator-provided hard inputs" rule
+        # (CLAUDE.md §8) and its "no silent fallbacks" Golden Rule. Treat it
+        # exactly like "no voice configured" — skip this language, never crash.
+        if (getattr(voice, "provider", None) or "").lower() != "elevenlabs":
+            logger.warning(
+                "VOICE_PROVIDER_UNSUPPORTED_LEGACY content_id=%s lang=%s provider=%s "
+                "— skipping; re-save this voice through Agent 1's ElevenLabs-only picker",
+                content_id, lang, voice.provider,
+            )
+            continue
+
         logger.debug("Processing lang=%s voice_id=%s", lang, voice.voice_id)
 
         # ── Step 1: TTS (skip if file already on disk) ───────────────────────

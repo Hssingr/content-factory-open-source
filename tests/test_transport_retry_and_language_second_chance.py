@@ -9,7 +9,7 @@ whose structural-blocking aspect finding FAILED an entire child Short.
 Covers:
 - F1: the ElevenLabs client is constructed with an explicit generous timeout.
 - F2: `tts._call_tts_with_transport_retry()` — bounded transport retry
-  (TypeError propagates immediately — the Cartesia SDK-shape signal).
+  (TypeError propagates immediately — an SDK request-shape mismatch signal).
 - F3: `run_audio_generation()`'s language second chance — a TTS-failed
   language is re-queued once at the end of the run; a language that fails
   both attempts logs AUDIO_LANGUAGE_MISSING loudly and the content still
@@ -64,17 +64,17 @@ class TransportRetryHelperTest(unittest.TestCase):
         self.assertEqual(mock_sleep.call_count, 2)
 
     def test_type_error_propagates_immediately_no_retry(self):
-        """TypeError is the Cartesia SDK request-shape signal — retrying an
+        """TypeError is an SDK request-shape mismatch signal — retrying an
         identical malformed call can never succeed."""
         calls = []
 
         def wrong_shape():
             calls.append(1)
-            raise TypeError("unexpected keyword argument 'voice'")
+            raise TypeError("unexpected keyword argument 'voice_settings'")
 
         with self.assertRaises(TypeError):
             tts._call_tts_with_transport_retry(
-                wrong_shape, provider="cartesia", unit_label="INTRO",
+                wrong_shape, provider="elevenlabs", unit_label="INTRO",
             )
         self.assertEqual(len(calls), 1)
 

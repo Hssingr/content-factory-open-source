@@ -1,4 +1,4 @@
-import { LANGUAGES, VOICE_PROVIDERS, VOICE_MODELS_BY_PROVIDER, DEFAULT_VOICE_MODEL_BY_PROVIDER } from '../../constants'
+import { LANGUAGES, VOICE_MODELS, DEFAULT_VOICE_MODEL } from '../../constants'
 import VoicePicker from './VoicePicker'
 
 const languageLabel = (code) => LANGUAGES.find(l => l.code === code)?.label ?? code.toUpperCase()
@@ -21,16 +21,12 @@ const GENDERS = [
   },
 ]
 
-const normalizeVoice = (voice = {}) => {
-  const provider = voice.provider || 'cartesia'
-  const fallbackModel = DEFAULT_VOICE_MODEL_BY_PROVIDER[provider] || 'sonic-3.5'
-  return {
-    provider,
-    tts_model: voice.tts_model || fallbackModel,
-    voice_id: voice.voice_id || '',
-    voice_validated: Boolean(voice.voice_validated),
-  }
-}
+const normalizeVoice = (voice = {}) => ({
+  provider: 'elevenlabs',
+  tts_model: voice.tts_model || DEFAULT_VOICE_MODEL,
+  voice_id: voice.voice_id || '',
+  voice_validated: Boolean(voice.voice_validated),
+})
 
 export default function VoicesSection({ languages, voices, setVoices }) {
   const updateVoice = (lang, gender, patch) => {
@@ -46,15 +42,6 @@ export default function VoicesSection({ languages, voices, setVoices }) {
           },
         },
       }
-    })
-  }
-
-  const changeProvider = (lang, gender, provider) => {
-    updateVoice(lang, gender, {
-      provider,
-      tts_model: DEFAULT_VOICE_MODEL_BY_PROVIDER[provider] || '',
-      voice_id: '',
-      voice_validated: false,
     })
   }
 
@@ -87,7 +74,6 @@ export default function VoicesSection({ languages, voices, setVoices }) {
           <p className="voice-language-heading">{languageLabel(lang)}</p>
           {GENDERS.map(({ value: gender, label, description }) => {
             const voice = normalizeVoice((voices[lang] || {})[gender])
-            const models = VOICE_MODELS_BY_PROVIDER[voice.provider] || []
             const isValidated = voice.voice_validated && voice.voice_id.trim().length > 0
 
             return (
@@ -104,26 +90,13 @@ export default function VoicesSection({ languages, voices, setVoices }) {
 
                 <div className="voice-card-grid">
                   <label className="field">
-                    <span className="field-label">Provider</span>
-                    <select
-                      className="field-select"
-                      value={voice.provider}
-                      onChange={e => changeProvider(lang, gender, e.target.value)}
-                    >
-                      {VOICE_PROVIDERS.map(provider => (
-                        <option key={provider.value} value={provider.value}>{provider.label}</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field">
                     <span className="field-label">Model</span>
                     <select
                       className="field-select"
                       value={voice.tts_model}
                       onChange={e => changeModel(lang, gender, e.target.value)}
                     >
-                      {models.map(model => (
+                      {VOICE_MODELS.map(model => (
                         <option key={model.value} value={model.value}>{model.label}</option>
                       ))}
                     </select>
@@ -133,7 +106,6 @@ export default function VoicesSection({ languages, voices, setVoices }) {
                 <div className="field">
                   <span className="field-label">Voice ID</span>
                   <VoicePicker
-                    provider={voice.provider}
                     language={lang}
                     gender={gender}
                     value={voice.voice_id}

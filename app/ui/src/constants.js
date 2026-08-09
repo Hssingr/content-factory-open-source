@@ -27,27 +27,14 @@ export const TONES = [
   { value: 'inspirational',  label: 'Inspirational' },
 ]
 
-export const VOICE_PROVIDERS = [
-  { value: 'cartesia', label: 'Cartesia' },
-  { value: 'elevenlabs', label: 'ElevenLabs' },
+// ElevenLabs is this pipeline's sole TTS provider (CLAUDE.md §2/§10.3) — the
+// Voices step no longer asks the operator to choose a provider.
+export const VOICE_MODELS = [
+  { value: 'eleven_v3', label: 'eleven_v3' },
+  { value: 'eleven_multilingual_v2', label: 'eleven_multilingual_v2' },
 ]
 
-export const VOICE_MODELS_BY_PROVIDER = {
-  cartesia: [
-    { value: 'sonic-3.5', label: 'sonic-3.5' },
-    { value: 'sonic-3', label: 'sonic-3' },
-    { value: 'sonic-2', label: 'sonic-2' },
-  ],
-  elevenlabs: [
-    { value: 'eleven_v3', label: 'eleven_v3' },
-    { value: 'eleven_multilingual_v2', label: 'eleven_multilingual_v2' },
-  ],
-}
-
-export const DEFAULT_VOICE_MODEL_BY_PROVIDER = {
-  cartesia: 'sonic-3.5',
-  elevenlabs: 'eleven_v3',
-}
+export const DEFAULT_VOICE_MODEL = 'eleven_v3'
 
 export const SOURCE_TYPES = [
   { value: 'rss',     label: 'RSS Feed' },

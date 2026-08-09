@@ -46,7 +46,7 @@ def _fixtures():
                          audio_tags_enabled=False, visual_style="story_driven",
                          image_style="cinematic_cartoon"))
     db.add(ChannelVoice(id=uuid.uuid4(), channel_id=channel_id, language="en",
-                        provider="cartesia", voice_id="v1", tts_model="sonic-3.5"))
+                        provider="elevenlabs", voice_id="v1", tts_model="eleven_v3"))
     content = Content(id=content_id, channel_id=channel_id, is_short_episode=True,
                       parent_content_id=None, source_language="en", status="APPROVED",
                       title="T", source_url="https://example.com/x",

@@ -120,8 +120,8 @@ class TestTranslatedParentScriptSingleCall(unittest.TestCase):
                 channel=_CHANNEL,
                 script_format="youtube_long",
                 audio_tags_enabled=False,
-                tts_model="sonic-3.5",
-                tts_provider="cartesia",
+                tts_model="eleven_v3",
+                tts_provider="elevenlabs",
                 hook_context=None,
                 content_id=uuid.uuid4(),
             )
@@ -159,8 +159,8 @@ class TestTranslatedParentScriptSingleCall(unittest.TestCase):
                 channel=_CHANNEL,
                 script_format="youtube_long",
                 audio_tags_enabled=False,
-                tts_model="sonic-3.5",
-                tts_provider="cartesia",
+                tts_model="eleven_v3",
+                tts_provider="elevenlabs",
                 hook_context=None,
                 content_id=uuid.uuid4(),
             )
@@ -189,8 +189,8 @@ class TestTranslatedShortScriptSingleCall(unittest.TestCase):
                 channel=_CHANNEL,
                 script_format="youtube_long",
                 audio_tags_enabled=False,
-                tts_model="sonic-3.5",
-                tts_provider="cartesia",
+                tts_model="eleven_v3",
+                tts_provider="elevenlabs",
                 hook_context=None,
                 content_id=uuid.uuid4(),
             )
@@ -221,7 +221,7 @@ class TestOutputModeLongOnlySkipsShortsPlanner(unittest.TestCase):
         ))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="en",
-            provider="cartesia", voice_id="v1", tts_model="sonic-3.5",
+            provider="elevenlabs", voice_id="v1", tts_model="eleven_v3",
         ))
         content = Content(
             id=content_id, channel_id=channel_id, is_short_episode=False,
@@ -291,7 +291,7 @@ class TestOutputModeLongOnlyFullChainNoChildRows(unittest.TestCase):
         ))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="en",
-            provider="cartesia", voice_id="v1", tts_model="sonic-3.5",
+            provider="elevenlabs", voice_id="v1", tts_model="eleven_v3",
         ))
         # A second configured language so generate_multilingual_scripts()
         # takes the real per-language generation branch instead of the
@@ -301,7 +301,7 @@ class TestOutputModeLongOnlyFullChainNoChildRows(unittest.TestCase):
         ))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="fr",
-            provider="cartesia", voice_id="v2", tts_model="sonic-3.5",
+            provider="elevenlabs", voice_id="v2", tts_model="eleven_v3",
         ))
         content = Content(
             id=content_id, channel_id=channel_id, is_short_episode=False,

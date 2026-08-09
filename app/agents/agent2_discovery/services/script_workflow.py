@@ -536,8 +536,8 @@ def _load_script_workflow_context(
                 src_voice.language,
             )
 
-    tts_model = src_voice.tts_model if src_voice else "sonic-2"
-    tts_provider = src_voice.provider if src_voice else "cartesia"
+    tts_model = src_voice.tts_model if src_voice else "eleven_v3"
+    tts_provider = src_voice.provider if src_voice else "elevenlabs"
     visual_style = config.visual_style if config else ""
     image_style = config.image_style if config else ""
     narration_pov = normalize_narration_pov(

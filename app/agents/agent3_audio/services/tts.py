@@ -1,4 +1,3 @@
-import functools
 import inspect
 import logging
 import re
@@ -64,76 +63,13 @@ _SPLIT_CANDIDATES = re.compile(
 
 # ── TTS model character limits ────────────────────────────────────────────────
 _MODEL_CHAR_LIMITS: dict[str, int] = {
-    # ElevenLabs
     "eleven_v3":              4_500,
     "eleven_multilingual_v2": 9_500,
     "eleven_flash_v2_5":     39_000,
-    # Cartesia
-    "sonic-2":                9_500,
-    "sonic-3":                9_500,
-    "sonic-3.5":              9_500,
 }
 
 _ELEVENLABS_OUTPUT_FORMAT = "mp3_44100_128"   # 44 100 Hz stereo, 128 kbps
-_CARTESIA_OUTPUT_FORMAT: dict = {
-    "container": "wav",
-    "encoding": "pcm_s16le",
-    "sample_rate": 44100,
-}
 
-# ── Cartesia speed mapping ─────────────────────────────────────────────────────
-# Maps channel_voice.speed_profile → Cartesia _experimental_voice_controls speed string.
-_CARTESIA_SPEED_MAP: dict[str, str] = {
-    "slow":      "slow",
-    "normal":    "normal",
-    "fast":      "fast",
-    "very_fast": "fastest",
-}
-_CARTESIA_NUMERIC_SPEED_MIN = 0.6
-_CARTESIA_NUMERIC_SPEED_MAX = 1.5
-
-# sonic-2's legacy request shape has no numeric speed field — only the
-# 4-value string enum above. settings.short_tts_speed_multiplier can't scale
-# a string, so a Short instead steps the profile up one discrete tier (only
-# when the multiplier is configured above 1.0 — an operator setting it back
-# to 1.0 to disable the feature must also disable this step-up).
-_CARTESIA_SHORT_SPEED_STEP_UP: dict[str, str] = {
-    "slow":      "normal",
-    "normal":    "fast",
-    "fast":      "very_fast",
-    "very_fast": "very_fast",
-}
-
-# ── Cartesia emotion mapping ───────────────────────────────────────────────────
-# Maps channel_voice.emotion → Cartesia _experimental_voice_controls emotion list.
-# Format: "{emotion_name}:{level}" where level ∈ {lowest,low,medium,high,highest}.
-# Supported emotion names: anger, positivity, surprise, sadness, curiosity.
-_CARTESIA_EMOTION_MAP: dict[str, list[str]] = {
-    "neutral":       [],
-    "calm":          ["positivity:low"],
-    "warm":          ["positivity:medium"],
-    "authoritative": ["anger:low", "curiosity:low"],
-    "enthusiastic":  ["positivity:high"],
-    "dramatic":      ["sadness:low", "surprise:low"],
-    "curious":       ["curiosity:medium"],
-    "tense":         ["curiosity:high", "surprise:low"],
-    "scared":        ["surprise:high", "sadness:medium"],
-    "somber":        ["sadness:medium"],
-}
-_CARTESIA_SONIC3_EMOTION_MAP: dict[str, str] = {
-    "neutral": "neutral",
-    "calm": "calm",
-    "warm": "content",
-    "authoritative": "confident",
-    "enthusiastic": "enthusiastic",
-    "dramatic": "scared",
-    "curious": "curious",
-    "tense": "scared",
-    "scared": "scared",
-    "somber": "sad",
-}
-_CARTESIA_LEGACY_MODELS = {"sonic-2"}
-_CARTESIA_GENERATION_CONFIG_MODELS = {"sonic-3", "sonic-3.5"}
 _CLIMAX_SECTION_WORDS = {
     "reveal", "reveals", "revealed", "revealing",
     "expose", "exposes", "exposed", "exposing",
@@ -329,7 +265,7 @@ def _is_reveal_beat_sentence(sentence: str) -> bool:
 def _apply_pacing_markers(
     text: str,
     tone: str,
-    tts_model: str = "sonic-2",
+    tts_model: str = "eleven_multilingual_v2",
     is_short_episode: bool = False,
 ) -> str:
     """Add strategic pacing cues for optimal TTS delivery — model-aware.
@@ -338,7 +274,7 @@ def _apply_pacing_markers(
       - ``eleven_v3``:       inserts ``[dramatic pause]`` tags (native v3 syntax,
                              interpreted by ElevenLabs as an expressive pause).
       - all other models:    inserts ``"..."`` ellipsis (standard TTS pause cue,
-                             works for ElevenLabs v2/flash and Cartesia sonic-2).
+                             works for ElevenLabs v2/flash).
 
     Pause budget:
       - Long-form content: capped at ``_MAX_PAUSE_INSERTIONS`` (6).
@@ -574,146 +510,13 @@ def _log_section_delivery(section_context: dict, delivery: dict, channel_emotion
     )
 
 
-def _cartesia_model_generation(tts_model: str) -> str:
-    """Return the supported Cartesia request generation for a model id."""
-    if tts_model in _CARTESIA_LEGACY_MODELS:
-        return "legacy"
-    if tts_model in _CARTESIA_GENERATION_CONFIG_MODELS:
-        return "generation_config"
-    logger.error(
-        "CARTESIA_UNSUPPORTED_MODEL: model=%s is not mapped to a known request format",
-        tts_model,
-    )
-    raise ValueError(f"Unsupported Cartesia TTS model for request formatting: {tts_model}")
-
-
-# ── Hotfix A — installed Cartesia SDK compatibility (no live API call) ────────
-# Phase 11.3 added the generation_config request shape (`voice={...}`,
-# `generation_config={...}`) for Sonic 3/3.5, alongside the pre-existing
-# legacy shape (`voice_id=...`, `_experimental_voice_controls={...}`) for
-# Sonic 2. That assumed the installed `cartesia` Python package's
-# `TTS.bytes()` accepts both shapes. A real pipeline run surfaced
-# ``TypeError: TTS.bytes() got an unexpected keyword argument 'voice'`` —
-# the installed SDK version (1.3.1) only implements the OLDER signature
-# (`model_id, transcript, output_format, voice_id, voice_embedding,
-# duration, language, _experimental_voice_controls` — confirmed directly via
-# `inspect.signature(TTS.bytes)`, no live call). `generation_config` and
-# `voice=` do not exist on this SDK version at all, for any model.
-#
-# This check is pure local introspection of the already-imported package —
-# it never makes a network/API call, so it can run safely even with no
-# CARTESIA_API_KEY configured.
-@functools.lru_cache(maxsize=1)
-def _cartesia_sdk_supports_generation_config() -> bool:
-    """True if the installed Cartesia SDK's ``TTS.bytes()`` accepts the
-    Sonic 3/3.5 request shape (``voice=`` + ``generation_config=``).
-
-    Cached for the process lifetime — the installed SDK version cannot
-    change mid-process, so introspecting it more than once is wasted work.
-    """
-    try:
-        from cartesia.tts import TTS
-        params = inspect.signature(TTS.bytes).parameters
-        return "voice" in params and "generation_config" in params
-    except Exception:
-        logger.warning(
-            "CARTESIA_SDK_INTROSPECTION_FAILED — could not inspect the installed "
-            "cartesia package's TTS.bytes() signature; assuming generation_config "
-            "is NOT supported (fail-safe default)",
-            exc_info=True,
-        )
-        return False
-
-
-def _check_cartesia_sdk_compatibility(tts_model: str) -> str:
-    """Validate the installed Cartesia SDK supports this model's request shape
-    before any TTS work is attempted.
-
-    Returns the request generation (``"legacy"`` or ``"generation_config"``)
-    on success — the same value ``_cartesia_model_generation()`` returns, so
-    callers can use this as a drop-in replacement for that call.
-
-    Raises:
-        RuntimeError: If ``tts_model`` requires the ``generation_config``
-            request shape but the installed SDK does not support it. This
-            replaces the previous failure mode — a raw, unactionable
-            ``TypeError: TTS.bytes() got an unexpected keyword argument
-            'voice'`` surfacing from deep inside the SDK call — with an
-            explicit, actionable error raised BEFORE any chunk is processed
-            or any API call is attempted. There is no safe legacy-shape
-            fallback for a generation_config model: Cartesia's documented
-            API contract for Sonic 3/3.5 requires the newer shape, and
-            silently downgrading the request format for a model that may
-            not accept the legacy shape cannot be verified without a live
-            API call, which is not permitted here (CLAUDE.md §19.1) — failing
-            loud is the safe choice, not a silent reformat.
-    """
-    generation = _cartesia_model_generation(tts_model)
-    sdk_supports_generation_config = _cartesia_sdk_supports_generation_config()
-    logger.info(
-        "CARTESIA_SDK_COMPATIBILITY model=%s request_generation=%s "
-        "sdk_supports_generation_config=%s",
-        tts_model, generation, sdk_supports_generation_config,
-    )
-
-    if generation == "generation_config" and not sdk_supports_generation_config:
-        logger.error(
-            "CARTESIA_SDK_INCOMPATIBLE model=%s required_request_generation=generation_config "
-            "sdk_supports_generation_config=False reason=installed_cartesia_sdk_predates_sonic3 "
-            "action=upgrade_cartesia_package_or_use_a_sonic-2_voice",
-            tts_model,
-        )
-        raise RuntimeError(
-            f"Installed Cartesia SDK does not support the voice=/generation_config= "
-            f"request shape required by model {tts_model!r}. This is a local SDK "
-            f"version mismatch, not a Cartesia API/account issue. Fix by either: "
-            f"(1) upgrading the 'cartesia' Python package (pip install -U cartesia) "
-            f"so client.tts.bytes() accepts voice=/generation_config=, or "
-            f"(2) switching this channel voice's tts_model to 'sonic-2' "
-            f"(channel_voices.tts_model), which uses the legacy request shape this "
-            f"SDK version already supports. Refusing to call the Cartesia API with a "
-            f"request shape the installed SDK cannot send."
-        )
-
-    return generation
-
-
-def _resolve_cartesia_numeric_speed(
-    channel_voice, speed_profile: str | None = None, is_short_episode: bool = False,
-) -> float:
-    """Resolve Sonic 3/3.5 numeric speed, preserving explicit voice overrides.
-
-    ``is_short_episode`` applies ``settings.short_tts_speed_multiplier`` on top
-    of whatever speed the override/profile resolved to (Sonic 3/3.5's
-    ``generation_config.speed`` is a real numeric control, unlike sonic-2's
-    legacy string enum — see ``_build_cartesia_tts_kwargs``'s
-    ``_CARTESIA_SHORT_SPEED_STEP_UP`` handling for that model instead).
-    """
-    if getattr(channel_voice, "speed_override", None) is not None:
-        raw_speed = float(channel_voice.speed_override)
-    else:
-        profile = speed_profile or getattr(channel_voice, "speed_profile", None) or "normal"
-        raw_speed = _SPEED_PROFILE_BASE.get(profile, _SPEED_PROFILE_BASE["normal"])
-    if is_short_episode:
-        from app.config import settings as _app_settings
-        raw_speed *= _app_settings.short_tts_speed_multiplier
-    return max(_CARTESIA_NUMERIC_SPEED_MIN, min(_CARTESIA_NUMERIC_SPEED_MAX, raw_speed))
-
-
-def _resolve_cartesia_sonic3_emotion(emotion: str) -> str:
-    """Map project emotion labels to Cartesia Sonic 3/3.5 single emotion values."""
-    emotion_key = (emotion or _DEFAULT_EMOTION).lower()
-    return _CARTESIA_SONIC3_EMOTION_MAP.get(emotion_key, "neutral")
-
-
 def _with_elevenlabs_v3_delivery_tag(text: str, delivery: dict) -> str:
     """Prefix one deterministic ElevenLabs v3 audio tag for section delivery.
 
     ``prepare_script_for_tts()`` already inserts reveal-gated ``[dramatic pause]``
-    tags. This helper adds the per-section performance tag that used to be
-    Cartesia-only: intro/early buildup whisper, late buildup pause, climax gasp,
-    outro sigh. It never duplicates a tag when the prepared text already starts
-    with that tag.
+    tags. This helper adds the per-section performance tag: intro/early
+    buildup whisper, late buildup pause, climax gasp, outro sigh. It never
+    duplicates a tag when the prepared text already starts with that tag.
     """
     prepared = text.strip()
     if not prepared:
@@ -732,66 +535,6 @@ def _with_elevenlabs_v3_delivery_tag(text: str, delivery: dict) -> str:
     elif _ANY_V3_TAG_RE.match(prepared):
         return prepared
     return f"{tag} {prepared}"
-
-
-def _resolve_cartesia_pronunciation_dict_id(channel_voice) -> str | None:
-    """Return an optional configured Cartesia pronunciation dictionary id."""
-    value = getattr(channel_voice, "cartesia_pronunciation_dict_id", None)
-    if value is None:
-        return None
-    value = str(value).strip()
-    return value or None
-
-
-def _build_cartesia_tts_kwargs(
-    *,
-    tts_model: str,
-    transcript: str,
-    voice_id: str,
-    channel_voice,
-    emotion: str,
-    speed_profile: str | None = None,
-    is_short_episode: bool = False,
-) -> dict:
-    """Build Cartesia SDK kwargs with model-generation-aware request formatting."""
-    generation = _cartesia_model_generation(tts_model)
-    if generation == "legacy":
-        profile = speed_profile or getattr(channel_voice, "speed_profile", None) or "normal"
-        if is_short_episode:
-            from app.config import settings as _app_settings
-            if _app_settings.short_tts_speed_multiplier > 1.0:
-                profile = _CARTESIA_SHORT_SPEED_STEP_UP.get(profile, profile)
-        speed_str = _CARTESIA_SPEED_MAP.get(profile, "normal")
-        emotion_key = (emotion or _DEFAULT_EMOTION).lower()
-        if emotion_key not in _CARTESIA_EMOTION_MAP:
-            emotion_key = _DEFAULT_EMOTION
-        return {
-            "model_id": tts_model,
-            "transcript": transcript,
-            "voice_id": voice_id,
-            "output_format": _CARTESIA_OUTPUT_FORMAT,
-            "_experimental_voice_controls": {
-                "speed": speed_str,
-                "emotion": _CARTESIA_EMOTION_MAP[emotion_key],
-            },
-        }
-
-    payload = {
-        "model_id": tts_model,
-        "transcript": transcript,
-        "voice": {"mode": "id", "id": voice_id},
-        "output_format": _CARTESIA_OUTPUT_FORMAT,
-        "generation_config": {
-            "speed": _resolve_cartesia_numeric_speed(
-                channel_voice, speed_profile, is_short_episode=is_short_episode,
-            ),
-            "emotion": _resolve_cartesia_sonic3_emotion(emotion),
-        },
-    }
-    pronunciation_dict_id = _resolve_cartesia_pronunciation_dict_id(channel_voice)
-    if pronunciation_dict_id:
-        payload["pronunciation_dict_id"] = pronunciation_dict_id
-    return payload
 
 
 def _resolve_voice_settings(
@@ -880,7 +623,7 @@ def prepare_script_for_tts(
     voice_script: str,
     language: str,
     tone: str,
-    tts_model: str = "sonic-2",
+    tts_model: str = "eleven_multilingual_v2",
     is_short_episode: bool = False,
 ) -> str:
     """Prepare a voice script for optimal TTS delivery without altering stored content.
@@ -895,7 +638,7 @@ def prepare_script_for_tts(
                           language-specific normalization rules.
         tone:             Emotion label from channel_voices (e.g. "dramatic", "calm").
         tts_model:        TTS model ID — ``eleven_v3`` uses ``[dramatic pause]`` audio tags;
-                          all other models (including Cartesia sonic-2) use ``"..."`` ellipsis.
+                          all other models use ``"..."`` ellipsis.
         is_short_episode: When ``True``, applies TikTok-optimised pacing: flattens any
                           paragraph break into a single space (no blank-line pause),
                           lowers the reveal-pause insertion cap to
@@ -1069,13 +812,13 @@ def _normalize_loudness(mp3_bytes: bytes) -> bytes:
     two-pass measure-then-apply variant — a deliberate simplicity tradeoff:
     the goal is "consistent and reasonable across languages/providers," not
     broadcast-spec-exact loudness. ffmpeg is already a hard dependency of
-    this pipeline (``_concat_mp3_chunks()``, ``_wav_to_mp3()``,
+    this pipeline (``_concat_mp3_chunks()``,
     ``measure_audio_duration_ms()``), so its absence here raises the same
     way those do rather than silently skipping normalization.
 
-    Applied once, unconditionally, at the single point every provider path
-    funnels through (``generate_audio()``'s return points below) — covers
-    both single-chunk and multi-chunk audio, Cartesia and ElevenLabs alike.
+    Applied once, unconditionally, at the single point every path
+    funnels through (``generate_audio()``'s return point below) — covers
+    both single-chunk and multi-chunk audio.
     Never runs on the skip-on-disk resume path, since that path never reads
     the audio bytes back into memory at all (CLAUDE.md §10.3's
     ``RESUME_TRANSCRIPT_REUSED`` contract) — an already-generated file on
@@ -1546,38 +1289,6 @@ def _apply_section_loudness_arc(
     return result
 
 
-def _wav_to_mp3(wav_bytes: bytes) -> bytes:
-    """Convert raw WAV bytes to MP3 bytes at 128 kbps using ffmpeg.
-
-    Args:
-        wav_bytes: Raw WAV audio bytes (pcm_s16le expected from Cartesia).
-
-    Returns:
-        MP3 bytes at 128 kbps.
-
-    Raises:
-        RuntimeError: If ffmpeg is not available or encoding fails.
-    """
-    import subprocess
-    import tempfile
-    import os
-
-    with tempfile.TemporaryDirectory() as tmp:
-        wav_path = os.path.join(tmp, "audio.wav")
-        mp3_path = os.path.join(tmp, "audio.mp3")
-        with open(wav_path, "wb") as f:
-            f.write(wav_bytes)
-        cmd = ["ffmpeg", "-y", "-i", wav_path, "-c:a", "libmp3lame", "-b:a", "128k", mp3_path]
-        proc = subprocess.run(cmd, capture_output=True)
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"ffmpeg WAV→MP3 failed (rc={proc.returncode}): "
-                + proc.stderr[-300:].decode(errors="replace")
-            )
-        with open(mp3_path, "rb") as f:
-            return f.read()
-
-
 _TTS_TRANSPORT_ATTEMPTS = 3
 _TTS_TRANSPORT_BACKOFF_SEC = (2.0, 5.0)
 
@@ -1630,10 +1341,10 @@ def _call_tts_with_transport_retry(request_fn, *, provider: str, unit_label: str
     (Elimination Mandate-compatible: this never re-rolls a *successful*
     generation, it only retries a request that returned no audio at all).
 
-    ``TypeError`` propagates immediately: it is the Cartesia SDK
-    request-shape incompatibility signal (`CARTESIA_REQUEST_FORMAT_UNSUPPORTED`)
-    and retrying an identical malformed call can never succeed. A permanent
-    provider error (`is_permanent_tts_provider_error()` — ElevenLabs quota
+    ``TypeError`` propagates immediately: it signals a request-shape
+    incompatibility with the installed SDK, and retrying an identical
+    malformed call can never succeed. A permanent provider error
+    (`is_permanent_tts_provider_error()` — ElevenLabs quota
     exhaustion or an invalid API key) propagates immediately for the same
     reason: it is not a transport failure, and no amount of retrying fixes
     an exhausted account.
@@ -1667,162 +1378,25 @@ def _call_tts_with_transport_retry(request_fn, *, provider: str, unit_label: str
     raise last_exc  # pragma: no cover — unreachable
 
 
-def _generate_cartesia_audio(
-    voice_script: str, channel_voice, is_short_episode: bool = False,
-) -> tuple[bytes, list[bytes], list[dict]]:
-    """Generate MP3 audio via Cartesia TTS (provider='cartesia').
-
-    Sends long-form section-marked scripts as one Cartesia request per section
-    so deterministic section delivery can vary across the narrative arc. Flat
-    narration, including child shorts, remains a single static-delivery unit.
-    Converts each WAV to MP3 via ffmpeg, then concatenates.
-
-    Args:
-        voice_script:     Full narrator text (may include section markers).
-        channel_voice:    ChannelVoice ORM object — provides voice_id, tts_model,
-                          speed_profile.
-        is_short_episode: Passed through to ``prepare_script_for_tts`` for
-                          TikTok-optimised pacing.
-
-    Returns:
-        Tuple of ``(concatenated MP3 bytes, per-chunk MP3 bytes list,
-        per-chunk section metadata list)`` — the latter two are consumed by
-        ``generate_audio()``'s ``_finalize_audio_with_boundaries()`` call to
-        derive real per-section audio boundaries (roadmap Phase B1); the
-        first is not yet loudness-normalized (the caller normalizes it).
-
-    Raises:
-        RuntimeError: If CARTESIA_API_KEY is not configured or a chunk fails.
-    """
-    from cartesia import Cartesia
-    from app.config import settings
-
-    tts_model = getattr(channel_voice, "tts_model", None) or "sonic-2"
-    voice_id  = channel_voice.voice_id
-    emotion   = (getattr(channel_voice, "emotion", None) or _DEFAULT_EMOTION).lower()
-    # Hotfix A: validate the installed Cartesia SDK can actually send this
-    # model's request shape BEFORE any section is prepared or any API call
-    # is attempted — fails loud with an actionable message instead of a raw
-    # TypeError surfacing mid-run from inside client.tts.bytes().
-    _check_cartesia_sdk_compatibility(tts_model)
-
-    section_units = _split_script_into_section_units(voice_script)
-    client    = Cartesia(api_key=settings.cartesia_api_key)
-    channel_speed_profile = getattr(channel_voice, "speed_profile", None) or "normal"
-
-    prepared_units: list[dict] = []
-    for unit in section_units:
-        delivery = _select_section_delivery(
-            unit, emotion, channel_speed_profile, is_short_episode=is_short_episode
-        )
-        _log_section_delivery(unit, delivery, emotion, is_short_episode=is_short_episode)
-        p = prepare_script_for_tts(
-            unit["text"], language="", tone=delivery["emotion"],
-            tts_model=tts_model, is_short_episode=is_short_episode,
-        )
-        prepared_units.append({**unit, "prepared": p, "delivery": delivery})
-
-    logger.debug(
-        "Cartesia TTS: voice_id=%s model=%s request_generation=%s base_emotion=%s units=%d is_short_episode=%s pronunciation_dict=%s",
-        voice_id, tts_model, _cartesia_model_generation(tts_model), emotion, len(prepared_units),
-        is_short_episode, bool(_resolve_cartesia_pronunciation_dict_id(channel_voice)),
-    )
-
-    all_bytes: list[bytes] = []
-    section_meta: list[dict] = []
-    for i, unit in enumerate(prepared_units):
-        prepared = unit["prepared"]
-        if not prepared.strip():
-            continue
-
-        logger.debug(
-            "Cartesia chunk %d/%d: section=%s words=%d chars=%d emotion=%s speed_profile=%s",
-            i + 1, len(prepared_units), unit.get("section_label") or "unmarked",
-            len(_WORD_TOKEN_RE.findall(prepared)), len(prepared), unit["delivery"]["emotion"], unit["delivery"]["speed_profile"],
-        )
-
-        request_kwargs = _build_cartesia_tts_kwargs(
-            tts_model=tts_model,
-            transcript=prepared,
-            voice_id=voice_id,
-            channel_voice=channel_voice,
-            emotion=unit["delivery"]["emotion"],
-            speed_profile=unit["delivery"]["speed_profile"],
-            is_short_episode=is_short_episode,
-        )
-        try:
-            wav_bytes = _call_tts_with_transport_retry(
-                lambda: client.tts.bytes(**request_kwargs),
-                provider="cartesia",
-                unit_label=unit.get("section_label") or "unmarked",
-            )
-        except TypeError:
-            # _check_cartesia_sdk_compatibility() already validated the SDK
-            # supports this model's request shape before this loop started —
-            # a TypeError reaching here means something unexpected (e.g. a
-            # different kwarg mismatch this hotfix did not anticipate), not
-            # the original "unexpected keyword argument 'voice'" failure mode.
-            logger.exception(
-                "CARTESIA_REQUEST_FORMAT_UNSUPPORTED: model=%s request_generation=%s "
-                "(unexpected — SDK compatibility was already pre-checked for this model)",
-                tts_model, _cartesia_model_generation(tts_model),
-            )
-            raise
-        all_bytes.append(_wav_to_mp3(wav_bytes))
-        section_meta.append({
-            "section_type": unit.get("section_type"),
-            "section_index": unit.get("section_index"),
-            "delivery_reason": unit["delivery"]["reason"],
-        })
-
-    # Tier 1 R1: cap interior silences per chunk BEFORE concat — the same
-    # (compressed) chunk list is returned for section-boundary computation,
-    # so boundaries always measure the audio that actually ships.
-    all_bytes = [_compress_interior_silence(b, is_short_episode=is_short_episode) for b in all_bytes]
-    audio_bytes = _concat_mp3_chunks(all_bytes) if all_bytes else b""
-    logger.debug(
-        "Cartesia TTS complete: %d chunk(s) → %d bytes (%.1f KB)",
-        len(prepared_units), len(audio_bytes), len(audio_bytes) / 1024,
-    )
-    return audio_bytes, all_bytes, section_meta
-
-
 def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = False) -> tuple[bytes, list[dict]]:
-    """Convert a voice script to MP3 audio via the configured TTS provider.
+    """Convert a voice script to MP3 audio via ElevenLabs — the pipeline's sole
+    TTS provider (CLAUDE.md §2/§10.3; Cartesia support was removed).
 
-    Routes to Cartesia or ElevenLabs based on ``channel_voice.provider``.
-
-    Cartesia path (provider="cartesia") — Phase 11.2-11.6:
-      Long-form, section-marked scripts are split into one TTS unit per
-      ``[INTRO]``/``[SECTION N]``/``[OUTRO]`` section (flat narration, including
-      child shorts, is a single unit). Each unit's deterministic delivery
-      (emotion + speed profile) is selected from section metadata alone —
-      INTRO/early-body/climax-titled/OUTRO sections get different delivery;
-      missing metadata falls back to the channel-level emotion/speed_profile.
-      Each unit's text is run through ``prepare_script_for_tts()`` — which
-      itself applies deterministic pacing gated by reveal-beat evidence before
-      being sent as its own Cartesia request. The request payload
-      shape is chosen per ``tts_model``: the legacy shape for ``sonic-2``, or
-      the ``generation_config`` shape (numeric speed, single emotion value,
-      optional pronunciation dictionary id) for ``sonic-3``/``sonic-3.5``
-      (Phase 11.3). WAV bytes from each unit are converted to MP3 via ffmpeg,
-      then all units are concatenated with a short deterministic silence pad
-      between them to avoid abrupt section-boundary joins (Phase 11.6).
-
-    ElevenLabs path (provider="elevenlabs"):
       ``eleven_v3`` long-form scripts are split into one TTS request per marked
-      section, use the same deterministic section delivery selector as Cartesia,
-      resolve VoiceSettings per section, and prefix one v3 audio tag per section
-      (for example ``[whispers]`` on the intro/early buildup, ``[gasps]`` on a
-      climax-titled section, ``[sighs]`` on the outro). Non-v3 ElevenLabs models
-      keep the legacy char-limit chunking path and channel-level delivery.
-      Every chunk still passes through ``prepare_script_for_tts()``, so Phase
+      section, use the deterministic section delivery selector (emotion + speed
+      profile from section metadata — INTRO/early-body/climax-titled/OUTRO
+      sections get different delivery; missing metadata falls back to the
+      channel-level emotion/speed_profile), resolve VoiceSettings per section,
+      and prefix one v3 audio tag per section (for example ``[whispers]`` on the
+      intro/early buildup, ``[gasps]`` on a climax-titled section, ``[sighs]``
+      on the outro). Non-v3 ElevenLabs models keep the legacy char-limit
+      chunking path and channel-level delivery.
+      Every chunk passes through ``prepare_script_for_tts()``, so Phase
       11.5's reveal-gated pacing applies here too. ElevenLabs text-conditioning
-      (``previous_text`` / ``next_text``) is still used only for non-v3 models
-      whose SDK supports it; ``eleven_v3`` stays standalone per section.
-      Final concatenation still goes through the same ffmpeg re-encode +
-      silence-pad step as the Cartesia path (Phase 11.6) when more than one
-      chunk exists.
+      (``previous_text`` / ``next_text``) is used only for non-v3 models whose
+      SDK supports it; ``eleven_v3`` stays standalone per section.
+      Final concatenation goes through an ffmpeg re-encode + silence-pad step
+      (Phase 11.6) when more than one chunk exists.
 
     Args:
         voice_script:     Full narrator text (may include [INTRO]/[SECTION N]/[OUTRO]
@@ -1843,41 +1417,31 @@ def generate_audio(voice_script: str, channel_voice, is_short_episode: bool = Fa
                           model that exposes real numeric/discrete speed
                           control (not ``eleven_v3``, which has none).
 
-    Both paths cap interior narration silences per chunk via
+    Interior narration silences are capped per chunk via
     ``_compress_interior_silence()`` (pre-next-test roadmap Tier 1 R1) before
     concatenation — so section boundaries, Whisper, beats, and captions all
-    derive from the compressed audio. Both paths' final audio then passes
+    derive from the compressed audio. The final audio then passes
     through ``_normalize_loudness()`` (roadmap Phase A3) before returning —
-    a single ffmpeg loudnorm pass applied uniformly regardless of provider
-    or chunk count. Both paths also compute
-    real per-section audio boundaries (roadmap Phase B1) via
-    ``_finalize_audio_with_boundaries()`` whenever the script produced one
-    TTS chunk per ``[INTRO]``/``[SECTION N]``/``[OUTRO]`` section (always
-    true for Cartesia; true for ElevenLabs only when ``tts_model="eleven_v3"``
-    — the legacy non-v3 char-limit chunking path can merge multiple sections
-    into one chunk, so no boundary data is computed for it).
+    a single ffmpeg loudnorm pass applied uniformly regardless of chunk
+    count. Real per-section audio boundaries (roadmap Phase B1) are also
+    computed via ``_finalize_audio_with_boundaries()`` whenever the script
+    produced one TTS chunk per ``[INTRO]``/``[SECTION N]``/``[OUTRO]``
+    section — always true for ``tts_model="eleven_v3"``; the legacy non-v3
+    char-limit chunking path can merge multiple sections into one chunk, so
+    no boundary data is computed for it.
 
     Returns:
         Tuple of ``(loudness-normalized MP3 bytes ready to be written to
         disk, section_boundaries)``. ``section_boundaries`` is a list of
         ``{"section_type", "section_index", "start_ms", "end_ms"}`` dicts in
         playback order, or ``[]`` when the script had no section markers or
-        the provider/model path can't guarantee one chunk per section.
+        the model path can't guarantee one chunk per section.
 
     Raises:
         RuntimeError: If the required API key is not configured, a chunk
                       fails, or loudness normalization fails (ffmpeg missing
                       or the loudnorm pass itself errors).
     """
-    provider = (getattr(channel_voice, "provider", None) or "cartesia").lower()
-
-    if provider == "cartesia":
-        raw_bytes, chunk_bytes_list, section_meta = _generate_cartesia_audio(
-            voice_script, channel_voice, is_short_episode=is_short_episode
-        )
-        return _finalize_audio_with_boundaries(raw_bytes, chunk_bytes_list, section_meta)
-
-    # ── ElevenLabs path ───────────────────────────────────────────────────────
     model_id = getattr(channel_voice, "tts_model", None) or "eleven_multilingual_v2"
     voice_id = channel_voice.voice_id
     emotion  = (getattr(channel_voice, "emotion", None) or _DEFAULT_EMOTION).lower()

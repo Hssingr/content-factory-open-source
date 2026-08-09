@@ -118,8 +118,8 @@ export default function App() {
         voicesObj[v.language] = {
           ...(voicesObj[v.language] || {}),
           [gender]: {
-            provider: v.provider || 'cartesia',
-            tts_model: v.tts_model || (v.provider === 'elevenlabs' ? 'eleven_v3' : 'sonic-3.5'),
+            provider: v.provider || 'elevenlabs',
+            tts_model: v.tts_model || 'eleven_v3',
             voice_id: v.voice_id || '',
             voice_validated: Boolean(v.voice_id),
           },
@@ -328,11 +328,11 @@ export default function App() {
       ;['feminine', 'masculine'].forEach(gender => {
         const voice = langVoices[gender]
         if (!voice || !voice.voice_id?.trim()) return
-        const provider = voice.provider || 'cartesia'
+        const provider = voice.provider || 'elevenlabs'
         entries.push({
           language: lang,
           provider,
-          tts_model: voice.tts_model || (provider === 'elevenlabs' ? 'eleven_v3' : 'sonic-3.5'),
+          tts_model: voice.tts_model || 'eleven_v3',
           voice_id: voice.voice_id,
           emotion: null,
           music_style: null,

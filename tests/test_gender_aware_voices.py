@@ -492,7 +492,7 @@ class VoiceSchemaGenderFieldTest(unittest.TestCase):
 
     def test_voice_response_requires_gender_from_attributes(self):
         row = SimpleNamespace(
-            id=uuid.uuid4(), language="en", provider="cartesia", tts_model="sonic-3.5",
+            id=uuid.uuid4(), language="en", provider="elevenlabs", tts_model="eleven_v3",
             voice_id="v1", emotion=None, music_style=None, use_case=None, gender="masculine",
         )
         response = VoiceResponse.model_validate(row)

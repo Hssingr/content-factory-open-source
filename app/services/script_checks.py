@@ -860,10 +860,10 @@ def check_section_transition(
     return []
 
 
-# Sentence-length bands for check_sentence_rhythm_variance — mirrors
-# TTS_BLOCK["sonic-2"]'s rhythm rule (short 3-7 word punchy sentences
-# alternating with longer 12-18 word buildup sentences). "long" uses the
-# existing 18-word TTS ceiling as its upper reference point, not a new constant.
+# Sentence-length bands for check_sentence_rhythm_variance — mirrors the
+# TTS_BLOCK rhythm rule (short 3-7 word punchy sentences alternating with
+# longer 12-18 word buildup sentences). "long" uses the existing 18-word
+# TTS ceiling as its upper reference point, not a new constant.
 _RHYTHM_SHORT_MAX_WORDS  = 7    # <= 7 words: short
 _RHYTHM_MEDIUM_MAX_WORDS = 11   # 8-11 words: medium
 # >= 12 words: long
@@ -886,7 +886,7 @@ def check_sentence_rhythm_variance(section_text: str, language: str = "source") 
     """Detect a run of 3+ consecutive sentences in the same length band (flat rhythm).
 
     Pure Python — no I/O, no Claude calls. Deterministic backstop for
-    TTS_BLOCK["sonic-2"]'s rhythm rule (alternate short punchy sentences with
+    TTS_BLOCK's rhythm rule (alternate short punchy sentences with
     longer buildup sentences) for the cases where that prompt instruction is
     not followed consistently within one section — an execution-consistency
     gap, not a missing-instruction gap (the instruction already exists in

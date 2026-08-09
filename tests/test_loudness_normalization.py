@@ -6,10 +6,10 @@ loudness normalization existed anywhere in the pipeline.
 Uses REAL ffmpeg (a hard dependency of this codebase already, per
 CLAUDE.md §10.3/§27.3) for both generating test audio and measuring the
 actual resulting loudness via a second, independent ``ebur128`` analysis
-pass — not a mock of the normalization effect. Only the paid provider
-boundaries (``_generate_cartesia_audio`` / the ElevenLabs client, mirroring
-the existing pattern in ``test_elevenlabs_v3_section_delivery.py``) are
-stubbed.
+pass — not a mock of the normalization effect. Only the paid ElevenLabs
+client boundary (mirroring the existing pattern in
+``test_elevenlabs_v3_section_delivery.py``) is stubbed. ElevenLabs is this
+pipeline's sole TTS provider (CLAUDE.md §2/§10.3).
 """
 
 from __future__ import annotations
@@ -101,30 +101,6 @@ class NormalizeLoudnessUnitTest(unittest.TestCase):
         with patch("subprocess.run", return_value=fake_result):
             with self.assertRaises(RuntimeError):
                 tts._normalize_loudness(fixture)
-
-
-class GenerateAudioCartesiaWiringTest(unittest.TestCase):
-    """Proves generate_audio()'s Cartesia branch actually routes its result
-    through the real _normalize_loudness() — not just that some bytes come
-    back unchanged."""
-
-    def test_cartesia_path_output_is_really_normalized(self) -> None:
-        quiet = _tone_mp3(volume_db=-35)
-        channel_voice = SimpleNamespace(provider="cartesia")
-
-        with patch.object(
-            tts, "_generate_cartesia_audio", return_value=(quiet, [], []),
-        ) as mocked:
-            result, section_boundaries = tts.generate_audio("irrelevant script text", channel_voice)
-
-        mocked.assert_called_once()
-        result_loudness = _measure_integrated_loudness(result)
-        self.assertAlmostEqual(result_loudness, tts._LOUDNORM_TARGET_I_LUFS, delta=2.0)
-        # And it's provably not just the raw input passed through untouched.
-        self.assertNotEqual(result, quiet)
-        # No section metadata was supplied by the (stubbed) generator, so no
-        # boundaries can be computed — never invented from nothing.
-        self.assertEqual(section_boundaries, [])
 
 
 class GenerateAudioElevenLabsWiringTest(unittest.TestCase):

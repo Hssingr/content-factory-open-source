@@ -51,7 +51,7 @@ flowchart TD
 | Agent | Owns | Never touches |
 |---|---|---|
 | **Agent 2** — Discovery & Scripts | story sourcing, scoring, Telegram approval, blueprint + sequential script generation, short-episode planning | audio, images, rendering |
-| **Agent 3** — Audio | TTS (Cartesia), Whisper transcription, audio persistence | scripts, visuals, rendering |
+| **Agent 3** — Audio | TTS (ElevenLabs), Whisper transcription, audio persistence | scripts, visuals, rendering |
 | **Agent 4** — Visuals | storyboard generation, all visual + media validation, Flux image generation, short-episode visual remapping | audio, rendering, publishing |
 | **Agent 5** — Render | Remotion rendering, technical render verification (black-frame/silence detection), final file persistence | generating or validating any visual content |
 
@@ -123,7 +123,7 @@ That last one is worth a callout: it's the kind of bug that no amount of reading
 |---|---|
 | Orchestration | Python, Celery, Celery Beat, PostgreSQL |
 | Reasoning / generation | Claude API (structured tool-use for every machine-readable output) |
-| Voice | Cartesia |
+| Voice | ElevenLabs |
 | Transcription | Whisper |
 | Images | Flux (via fal.ai) |
 | Rendering | Remotion |
@@ -155,7 +155,7 @@ cd remotion
 npm install
 ```
 
-Configuration: the app reads its settings from a `.env` file at the project root (no `.env.example` is currently checked in). Required keys include database/Redis connection strings, an Anthropic API key, a TTS provider key (Cartesia, with ElevenLabs supported as a legacy option), an OpenAI key for Whisper, a fal.ai key for Flux image generation, Telegram bot credentials, and a Fernet key for credential encryption.
+Configuration: the app reads its settings from a `.env` file at the project root (no `.env.example` is currently checked in). Required keys include database/Redis connection strings, an Anthropic API key, an ElevenLabs API key (the sole TTS provider), an OpenAI key for Whisper, a fal.ai key for Flux image generation, Telegram bot credentials, and a Fernet key for credential encryption.
 
 ---
 

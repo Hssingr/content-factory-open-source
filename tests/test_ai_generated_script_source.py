@@ -636,7 +636,7 @@ def _script_workflow_context(channel, config, script_format="youtube_long"):
     return ScriptWorkflowContext(
         channel=channel, config=config, script_format=script_format,
         audio_tags_enabled=False, source_voice=None,
-        tts_model="sonic-3.5", tts_provider="cartesia",
+        tts_model="eleven_v3", tts_provider="elevenlabs",
         visual_style="story_driven", image_style="photorealistic",
         narration_pov="third_person",
     )

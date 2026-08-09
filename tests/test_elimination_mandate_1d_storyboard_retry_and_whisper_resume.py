@@ -267,7 +267,7 @@ class TestWhisperResumeReusesExistingTranscript(unittest.TestCase):
             id=content_id, channel_id=uuid.uuid4(), is_short_episode=False, story_blueprint=None,
         )
         channel = SimpleNamespace(id=content.channel_id)
-        voice = SimpleNamespace(language="en", voice_id="voice-1", provider="cartesia", gender="feminine")
+        voice = SimpleNamespace(language="en", voice_id="voice-1", provider="elevenlabs", gender="feminine")
         script = SimpleNamespace(voice_script="Some validated narration.", estimated_duration_sec=None)
 
         existing_audio_file = AudioFile(

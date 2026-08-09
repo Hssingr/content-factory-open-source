@@ -56,8 +56,8 @@ class LanguageEntry(BaseModel):
 
 class VoiceEntry(BaseModel):
     language: str
-    provider: str = "cartesia"
-    tts_model: str = "sonic-3.5"
+    provider: str = "elevenlabs"
+    tts_model: str = "eleven_v3"
     voice_id: str
     emotion: str | None = None
     music_style: str | None = None

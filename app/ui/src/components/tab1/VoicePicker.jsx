@@ -1,17 +1,11 @@
 import { useState, useEffect, useRef } from 'react'
 import { api } from '../../api/agent1'
 
-// App-level VoiceGender ("feminine"/"masculine") -> each provider's own
-// gender filter vocabulary (CLAUDE.md §8/§8.4 — Cartesia: masculine |
-// feminine | gender_neutral; ElevenLabs Voice Library: free-text, male | female).
-const GENDER_FILTER = {
-  cartesia:   { feminine: 'feminine', masculine: 'masculine' },
-  elevenlabs: { feminine: 'female',   masculine: 'male' },
-}
+// App-level VoiceGender ("feminine"/"masculine") -> ElevenLabs Voice
+// Library's own free-text gender filter vocabulary (CLAUDE.md §8/§8.4).
+const GENDER_FILTER = { feminine: 'female', masculine: 'male' }
 
-const PROVIDER_LABEL = { cartesia: 'Cartesia', elevenlabs: 'ElevenLabs' }
-
-export default function VoicePicker({ provider, language, gender, value, onSelect }) {
+export default function VoicePicker({ language, gender, value, onSelect }) {
   const [open,        setOpen]        = useState(false)
   const [search,       setSearch]      = useState('')
   const [anyGender,    setAnyGender]   = useState(false)
@@ -30,13 +24,12 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
   const audioRef   = useRef(null)
   const debounceRef = useRef(null)
 
-  const genderFilter = anyGender ? undefined : GENDER_FILTER[provider]?.[gender]
+  const genderFilter = anyGender ? undefined : GENDER_FILTER[gender]
 
   const fetchPage = (nextCursor, append) => {
     setLoading(true)
     setError('')
     api.getVoices({
-      provider,
       language,
       gender: genderFilter,
       search: search.trim() || undefined,
@@ -52,8 +45,8 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
       .finally(() => setLoading(false))
   }
 
-  // Fresh search whenever the panel opens, or the provider/language/gender
-  // scope changes while it's open.
+  // Fresh search whenever the panel opens, or the language/gender scope
+  // changes while it's open.
   useEffect(() => {
     if (!open) return
     setVoices([])
@@ -61,7 +54,7 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
     setHasMore(false)
     fetchPage(null, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, provider, language, genderFilter])
+  }, [open, language, genderFilter])
 
   // Debounced free-text search.
   useEffect(() => {
@@ -97,13 +90,9 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
   }
 
   // ElevenLabs voices carry a real, static preview_url — play it directly,
-  // instantly, for free. Cartesia's account/API version returns no preview
-  // sample at all, so its "preview" is a genuinely live synthesis call
-  // (api.previewVoiceUrl) that takes a moment — the button shows a loading
-  // state while the browser fetches/decodes it.
+  // instantly, for free.
   const preview = (voice) => {
-    const canLiveSynthesize = voice.provider === 'cartesia'
-    const src = voice.preview_url || (canLiveSynthesize ? api.previewVoiceUrl(voice.provider, voice.voice_id) : null)
+    const src = voice.preview_url
     if (!src) return
 
     if (audioRef.current) { audioRef.current.pause(); audioRef.current = null }
@@ -113,7 +102,7 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
     const audio = new Audio(src)
     audioRef.current = audio
     setPlaying(voice.voice_id)
-    if (!voice.preview_url) setPreviewLoading(voice.voice_id)
+    setPreviewLoading(voice.voice_id)
     audio.oncanplay = () => setPreviewLoading(null)
     audio.onended = () => setPlaying(null)
     audio.onerror = () => {
@@ -160,7 +149,7 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
             {selectedVoice && <span className="voice-desc">{metaLine(selectedVoice)}</span>}
           </>
         ) : (
-          <span className="voice-placeholder">Select or paste a {PROVIDER_LABEL[provider] ?? provider} voice ID…</span>
+          <span className="voice-placeholder">Select or paste an ElevenLabs voice ID…</span>
         )}
         <span className="voice-picker-chevron">{open ? '▲' : '▼'}</span>
       </button>
@@ -197,12 +186,12 @@ export default function VoicePicker({ provider, language, gender, value, onSelec
                   <span className="voice-desc">{metaLine(v)}</span>
                   {v.description && <span className="voice-description">{v.description}</span>}
                 </div>
-                {(v.preview_url || v.provider === 'cartesia') && (
+                {v.preview_url && (
                   <button
                     type="button"
                     className={`voice-preview-btn${playing === v.voice_id ? ' playing' : ''}`}
                     onClick={e => { e.stopPropagation(); preview(v) }}
-                    title={v.preview_url ? 'Preview' : 'Generate a live preview of this voice'}
+                    title="Preview"
                     disabled={previewLoading === v.voice_id}
                   >
                     {previewLoading === v.voice_id ? '…' : playing === v.voice_id ? '■' : '▶'}

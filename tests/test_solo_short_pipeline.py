@@ -126,14 +126,14 @@ class TestSoloShortScriptWorkflow(unittest.TestCase):
         ))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="en",
-            provider="cartesia", voice_id="v1", tts_model="sonic-3.5",
+            provider="elevenlabs", voice_id="v1", tts_model="eleven_v3",
         ))
         db.add(ChannelLanguage(
             id=uuid.uuid4(), channel_id=channel_id, language="fr", channel_name="Le Show",
         ))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="fr",
-            provider="cartesia", voice_id="v2", tts_model="sonic-3.5",
+            provider="elevenlabs", voice_id="v2", tts_model="eleven_v3",
         ))
         content = Content(
             id=content_id, channel_id=channel_id, is_short_episode=True,

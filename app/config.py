@@ -19,7 +19,6 @@ class Settings(BaseSettings):
     # "prod" uses MODEL_ROUTING (the default). Set CLAUDE_TIER=dev in .env during development.
     claude_tier: str = "prod"
     elevenlabs_api_key: str = ""
-    cartesia_api_key: str = ""
     openai_api_key: str = ""
 
     telegram_bot_token: str = ""
@@ -250,17 +249,13 @@ class Settings(BaseSettings):
 
     # TikTok narration speed multiplier — applied only to TTS models whose
     # provider API actually accepts numeric speed control: ElevenLabs
-    # eleven_multilingual_v2 / eleven_flash_v2_5 (VoiceSettings.speed) and
-    # Cartesia sonic-3 / sonic-3.5 (generation_config.speed). Deliberately
-    # NOT applied to eleven_v3 — ElevenLabs' v3 (alpha) model does not expose
-    # a numeric speed control at all (pacing is controlled entirely through
-    # audio tags and punctuation; see tts.py's AUDIO_TAGS_INSTRUCTION/
-    # _apply_pacing_markers) — sending "speed" to it would be an unverified
-    # assumption this codebase is not permitted to test against the live API
-    # (CLAUDE.md §19.1). Cartesia sonic-2's legacy request shape uses a
-    # string speed enum, not a number, so it gets a one-tier bump instead
-    # (see _CARTESIA_SHORT_SPEED_STEP_UP in tts.py) rather than this
-    # multiplier. Set to 1.0 to disable.
+    # eleven_multilingual_v2 / eleven_flash_v2_5 (VoiceSettings.speed).
+    # Deliberately NOT applied to eleven_v3 — ElevenLabs' v3 (alpha) model
+    # does not expose a numeric speed control at all (pacing is controlled
+    # entirely through audio tags and punctuation; see tts.py's
+    # AUDIO_TAGS_INSTRUCTION/_apply_pacing_markers) — sending "speed" to it
+    # would be an unverified assumption this codebase is not permitted to
+    # test against the live API (CLAUDE.md §19.1). Set to 1.0 to disable.
     short_tts_speed_multiplier: float = 1.10
 
     # Agent 4 image model routing (Phase 14.6 foundation; Tier 5 R16 enabled by

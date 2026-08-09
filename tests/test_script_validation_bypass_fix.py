@@ -118,7 +118,7 @@ class TestScriptValidationBypassFix(unittest.TestCase):
         db.add(ChannelLanguage(id=uuid.uuid4(), channel_id=channel_id, language="fr", channel_name="Chaine"))
         db.add(ChannelVoice(
             id=uuid.uuid4(), channel_id=channel_id, language="fr",
-            provider="cartesia", voice_id="v1", tts_model="sonic-3",
+            provider="elevenlabs", voice_id="v1", tts_model="eleven_v3",
         ))
         source_script = Script(
             id=uuid.uuid4(), content_id=content_id, language="en",

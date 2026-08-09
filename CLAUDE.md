@@ -60,7 +60,7 @@ Deterministic script checks and script correction run inside Agent 2.
 | ORM | SQLAlchemy 2.0 |
 | Migrations | Alembic |
 | AI text/reasoning | Claude API |
-| TTS | Cartesia by default; ElevenLabs supported as legacy/provider option |
+| TTS | ElevenLabs (sole provider — Cartesia support was removed, Phase 0 of `code_report/elevenlabs_audio_design_roadmap.md`) |
 | Transcription | OpenAI Whisper API with word-level timestamps |
 | Image generation | fal.ai Flux Schnell |
 | Video rendering | Remotion, called from Python through subprocess |
@@ -1473,17 +1473,18 @@ itself at the point it runs.
 **Per-language voice configuration (Agent 1 V3 voice tab)** —
 voice setup is per publishing language, not per channel. For every selected
 language, `VoicesSection.jsx` renders an independent Voice Card with
-provider, model, Voice ID, and local setup status. Production providers
-currently exposed by the UI are Cartesia (`sonic-3.5` default; `sonic-3`
-and `sonic-2` also selectable) and ElevenLabs (`eleven_v3` default;
-`eleven_multilingual_v2` also selectable). Saving voices writes one
-`ChannelVoice` row per language with `language`, `provider`, `tts_model`,
+model, Voice ID, and local setup status. ElevenLabs is this pipeline's sole
+TTS provider (CLAUDE.md §2/§10.3 — Cartesia support was removed, Phase 0 of
+`code_report/elevenlabs_audio_design_roadmap.md`), so the Voice Card has no
+Provider field; the model select offers `eleven_v3` (default) and
+`eleven_multilingual_v2`. Saving voices writes one `ChannelVoice` row per
+language with `language`, `provider` (always `"elevenlabs"`), `tts_model`,
 and `voice_id`; it does not create a shared channel-level voice.
 
 **No fake provider/API voice-test or OAuth simulation exists** —
 the Voice Card's `Save Voice ID` button (formerly "Validate Voice") is a
 local setup-state affordance for a non-empty operator-entered Voice ID; it
-does not call Cartesia, ElevenLabs, Claude, or any external service. The
+does not call ElevenLabs, Claude, or any external service. The
 status display reads "Saved for review ✓" (not "Validated") — this matches
 the actual architecture where the Voice ID is accepted and stored but only
 verified on Agent 3's first real TTS run, not at setup time. No synthesized-tone
@@ -1902,18 +1903,24 @@ Rules:
 - Do not call this module from Agent 2/3/4/5 — like `check_activation_readiness()`
   itself, it is Agent 1 setup-time tooling only.
 
-### 8.8 Provider Voice-Catalog Browsing (reintroduces, redesigns §8.4's removed ElevenLabs voice-browser chain)
+### 8.8 Provider Voice-Catalog Browsing (reintroduces, redesigns §8.4's removed ElevenLabs voice-browser chain; Cartesia support removed by Phase 0 of `code_report/elevenlabs_audio_design_roadmap.md`)
 
 Voice IDs remain operator-provided hard inputs (§8): this feature never
 auto-validates or auto-fills a Voice ID without an explicit operator click —
-it only lets the operator search the TTS provider's own voice catalog,
-paginated and filtered the way that provider's own platform lets you browse
-it, instead of needing to already know a raw Voice ID to paste in.
+it only lets the operator search ElevenLabs' own voice catalog, paginated
+and filtered the way ElevenLabs' own platform lets you browse it, instead
+of needing to already know a raw Voice ID to paste in. ElevenLabs is this
+pipeline's sole TTS provider (CLAUDE.md §2/§10.3); this section originally
+also covered Cartesia's equivalent REST browsing/live-preview chain
+(`cartesia_voices.py`, `GET /api/agent1/voices/preview`) — that entire
+module and endpoint were deleted by Phase 0, not just disabled, since
+Cartesia's account/API version needed genuine live-synthesis to preview a
+voice at all (no static sample existed) and that whole mechanism no longer
+has a caller.
 
 Files:
 
 ```text
-app/agents/agent1_setup/services/cartesia_voices.py     — Cartesia GET /voices
 app/agents/agent1_setup/services/elevenlabs_voices.py   — ElevenLabs Voice Library (voices.get_shared())
 app/agents/agent1_setup/routers/voices.py               — GET /api/agent1/voices
 app/schemas/voice_browse.py                             — VoiceSummary / VoiceBrowseResponse
@@ -1922,100 +1929,33 @@ app/ui/src/components/tab1/VoicePicker.jsx              — search/filter/pagina
 
 Backend:
 
-- `GET /api/agent1/voices?provider=cartesia|elevenlabs&search=&gender=&language=&accent=&age=&use_case=&cursor=&page_size=`
-  dispatches to `cartesia_voices.list_voices()` or
-  `elevenlabs_voices.list_shared_voices()` based on `provider`. `accent`/`age`/
-  `use_case` are ElevenLabs-only and silently ignored for Cartesia (that
-  provider's catalog has no such filters).
-- **Cartesia** (`cartesia_voices.list_voices()`): the installed `cartesia` SDK's
-  `Voices.list()` takes no query parameters at all (see
-  `cartesia/voices.py` in site-packages) — real pagination/filtering
-  requires calling Cartesia's REST `GET https://api.cartesia.ai/voices`
-  directly via `httpx`, reusing the SDK's own `X-API-Key`/`Cartesia-Version`
-  header convention (`cartesia/resource.py`), with `DEFAULT_CARTESIA_VERSION`
-  imported from the SDK rather than a hardcoded duplicate string so it can
-  never drift from whatever API version the pinned SDK targets. Params sent:
-  `limit`, `starting_after` (cursor), `q` (search), `gender`
-  (`masculine`|`feminine`|`gender_neutral`), `language`,
-  `expand[]=preview_file_url`.
-  **Dual response-shape handling (live-canary fix):** a real first call
-  crashed with `AttributeError: 'list' object has no attribute 'get'` —
-  Cartesia's current public docs describe a paginated envelope
-  (`{"data": [...], "has_more": bool, "next_page": str}`), but the pinned
-  `DEFAULT_CARTESIA_VERSION` ("2024-06-10", the same version Agent 3's TTS
-  generation already uses successfully) returns a **bare JSON array**
-  instead, with none of the sent query params applied server-side.
-  `list_voices()` now branches on `isinstance(body, dict)` vs a bare list: a
-  dict uses the documented envelope fields directly (forward-compatible with
-  a future SDK/version bump); a bare list is treated as the full unfiltered
-  catalog, with `search`/`gender`/`language` filtering
-  (`_matches_filters()`) and offset-based pagination applied client-side in
-  Python so the feature still delivers real pagination/filtering regardless
-  of which shape the account's pinned API version returns. `next_cursor` is
-  opaque either way — a Cartesia voice ID in the envelope case, a
-  stringified offset in the client-side case — and a cursor that doesn't
-  parse as either falls back to the first page rather than raising.
-- **ElevenLabs** (`elevenlabs_voices.list_shared_voices()`): calls the
-  installed SDK's `client.voices.get_shared()` (backed by
-  `GET /v1/shared-voices`, the real Voice Library search endpoint — distinct
-  from `GET /v2/voices`, which only lists voices already in the operator's
-  own account) through the existing shared `elevenlabs_client.get_client()`
-  singleton (§7/CLAUDE.md's "no second provider integration point" rule) —
-  no new ElevenLabs client construction. Real params used: `page_size`,
-  `page` (offset-based, not cursor-based — `next_cursor` is a stringified
-  page number), `search`, `gender`, `age`, `accent`, `language`, `use_cases`.
-- Both service functions normalize their provider's response into the same
-  `VoiceSummary` shape (`voice_id, name, description, gender, language,
-  accent, age, preview_url, provider`) and the same pagination envelope
-  (`voices, has_more, next_cursor`) so the frontend picker is fully
-  provider-agnostic and never needs to interpret what `next_cursor` means.
-- Both fail open (empty list, `has_more=False`, logged at WARNING/ERROR) on
-  a missing API key or any request failure — same convention as every other
+- `GET /api/agent1/voices?search=&gender=&language=&accent=&age=&use_case=&cursor=&page_size=`
+  always calls `elevenlabs_voices.list_shared_voices()` — the endpoint no
+  longer takes a `provider` query param, since there is only one provider.
+- `elevenlabs_voices.list_shared_voices()` calls the installed SDK's
+  `client.voices.get_shared()` (backed by `GET /v1/shared-voices`, the real
+  Voice Library search endpoint — distinct from `GET /v2/voices`, which only
+  lists voices already in the operator's own account) through the existing
+  shared `elevenlabs_client.get_client()` singleton (§7/CLAUDE.md's "no
+  second provider integration point" rule) — no new ElevenLabs client
+  construction. Real params used: `page_size`, `page` (offset-based, not
+  cursor-based — `next_cursor` is a stringified page number), `search`,
+  `gender`, `age`, `accent`, `language`, `use_cases`.
+- Normalizes the response into the `VoiceSummary` shape (`voice_id, name,
+  description, gender, language, accent, age, preview_url, provider`) and a
+  pagination envelope (`voices, has_more, next_cursor`).
+- Fails open (empty list, `has_more=False`, logged at WARNING/ERROR) on a
+  missing API key or any request failure — same convention as every other
   Agent 1 suggestion call; browsing failing never blocks manually pasting a
   Voice ID.
 
-**Live preview for voices with no static sample (`GET
-/api/agent1/voices/preview?provider=cartesia&voice_id=`,
-`cartesia_voices.synthesize_preview()`):** ElevenLabs' Voice Library entries
-each carry a real, static `preview_url` — the frontend plays it directly,
-instantly, for free. Cartesia's account/API version returns **no preview
-audio field of any kind** for any voice (confirmed directly against the
-installed SDK's own `VoiceMetadata` TypedDict — `id, name, description,
-embedding, is_public, user_id, created_at, language, base_voice_id`; no
-`preview_url`/`preview_file_url` exists in this API version's voice objects
-at all, so the `expand[]=preview_file_url` param above is requested but
-never actually returned). Cartesia's own web app previews a voice the same
-way its dashboard does — by synthesizing a short fixed phrase on demand with
-the real TTS endpoint — so this does the same thing:
-
-- `synthesize_preview(voice_id)` always uses `model_id="sonic-2"` (the
-  legacy `_experimental_voice_controls` request shape) regardless of what
-  `tts_model` the operator's channel is actually configured with — the
-  installed `cartesia` SDK version does not implement the `voice=`/
-  `generation_config=` kwargs Sonic 3/3.5 need at all (see
-  `agent3_audio/services/tts.py`'s `_cartesia_sdk_supports_generation_config()`,
-  §10.3), so passing them here would raise a raw `TypeError`. A Voice ID is
-  portable across Cartesia model versions — `sonic-2` is enough to hear what
-  the *voice* sounds like, which is all a setup-time preview needs; the
-  channel's real generation still uses whatever `tts_model` is actually
-  configured.
-- Synthesizes one fixed phrase ("Hello, this is a quick preview of this
-  voice for your channel's narration.") and caches the resulting WAV to
-  `{media_path}/cache/voice_previews/cartesia/{voice_id}.wav` — the phrase
-  and model are both fixed, so the same `voice_id` always produces the same
-  bytes, safe to reuse across operators/sessions (same reuse philosophy as
-  this codebase's Flux image cache, §11.4/§13). A cache hit skips Cartesia
-  entirely.
-- `voice_id` is validated against `^[A-Za-z0-9_-]+$` before it ever reaches
-  a filesystem path or an API call — fails closed on anything else (defense
-  against path traversal via the cache filename).
-- Fails open (`None` → the router returns `503`) on a missing API key, a
-  malformed `voice_id`, or any synthesis failure. The frontend
-  (`VoicePicker.jsx`'s `preview()`) only calls this endpoint for
-  `provider === "cartesia"` voices that have no `preview_url`; ElevenLabs
-  voices always use their real static URL and never reach this endpoint —
-  requesting it for a non-Cartesia provider is a `400`, since it would
-  indicate a frontend bug, not a runtime condition to tolerate.
+**Preview.** Every ElevenLabs Voice Library entry carries a real, static
+`preview_url` — the frontend plays it directly, instantly, for free, via
+`Audio(voice.preview_url)`. No live-synthesis preview endpoint exists in
+this codebase (Cartesia's account/API version needed one, since it returned
+no static sample at all; that whole mechanism — `synthesize_preview()`, `GET
+/api/agent1/voices/preview`, the `{media_path}/cache/voice_previews/`
+cache — was deleted with Cartesia support, not adapted for ElevenLabs).
 
 Frontend:
 
@@ -2025,17 +1965,14 @@ Frontend:
   the current value (resolved to a friendly name when that voice happens to
   already be in the fetched result set this session, otherwise the raw ID
   string) or a placeholder when empty, scoped to that card's
-  `(provider, language, gender)`. Opening it fetches the first page
-  immediately; a debounced search box and a "show all genders" checkbox
-  (default: filtered to the card's own gender) re-fetch from page one; a
-  "Load more" button appends using the previous response's `next_cursor`.
-  Each result shows gender/age/accent/language metadata and a play/stop
-  preview button — for a static `preview_url` it plays instantly; for a
-  Cartesia voice with none, clicking it calls the live-synthesis endpoint
-  above, showing a distinct loading state (`…`) on the button until the
-  browser can play the fetched clip, and a dismissible error line in the
-  panel if synthesis fails. A "paste a voice ID directly" row inside the
-  open panel preserves manual
+  `(language, gender)`. Opening it fetches the first page immediately; a
+  debounced search box and a "show all genders" checkbox (default: filtered
+  to the card's own gender) re-fetch from page one; a "Load more" button
+  appends using the previous response's `next_cursor`. Each result shows
+  gender/age/accent/language metadata and a play/stop preview button that
+  plays the voice's real static `preview_url` instantly — every result
+  always has one, so there is no loading/synthesis state on this button. A
+  "paste a voice ID directly" row inside the open panel preserves manual
   entry for an operator who already knows their ID — pressing Enter or
   clicking "Use ID" there calls the exact same `onSelect()`/`changeVoiceId()`
   path a picked search result does, so there is still only one write path
@@ -2048,9 +1985,8 @@ Frontend:
 
 Rules:
 
-- Do not add a third provider integration point for this — `cartesia_voices.py`
-  calls Cartesia's REST API directly (the SDK has no listing params to
-  reuse); `elevenlabs_voices.py` must keep going through
+- Do not add a second provider integration point for this —
+  `elevenlabs_voices.py` must keep going through
   `elevenlabs_client.get_client()`, never construct its own `ElevenLabs(...)`
   instance.
 - Do not make voice browsing a prerequisite for saving a Voice ID — an
@@ -2059,10 +1995,9 @@ Rules:
   never be forced to search/select from fetched results first.
 - Do not persist anything from a browse call — `GET /api/agent1/voices` is
   read-only; the only write path remains `PUT /channels/{id}/voices`.
-- Keep both providers' normalized output in the same `VoiceSummary` shape —
-  do not let `VoicePicker.jsx` grow provider-specific branches for basic
-  rendering; provider differences belong in the two backend service
-  modules, not the shared picker component.
+- Do not reintroduce a second TTS provider's voice-browsing chain without a
+  new operator decision superseding Phase 0's single-provider architecture
+  — see `code_report/elevenlabs_audio_design_roadmap.md`.
 
 ### 8.9 Channel Logo + Derived Watermark
 
@@ -4278,7 +4213,7 @@ proceeds to `AUDIO_DONE` — never block, never silent. Re-running Agent 3
 for the content backfills just the missing language. Upstream of this,
 `tts._call_tts_with_transport_retry()` gives every per-section provider
 request 3 total attempts with short backoff (`TTS_TRANSPORT_RETRY`;
-`TypeError` propagates immediately — the Cartesia SDK-shape signal), and
+`TypeError` propagates immediately — an SDK request-shape mismatch signal), and
 `elevenlabs_client.get_client()` constructs the SDK with `timeout=300.0`
 (the ~60s default read timeout was the root cause). Transport retries, not
 quality re-rolls — Elimination Mandate-compatible. Runtime proof:
@@ -4393,25 +4328,15 @@ Responsibilities:
 
 Rules:
 
-- Provider-specific behavior must be behind a clear provider abstraction.
-- Cartesia model defaults are two different things — do not conflate them
-  (audit §10): the `channel_voices.tts_model` **column default** is `sonic-2`
-  (what an old row with no explicit value resolves to), while the **setup-UI
-  default** for newly configured voices is `sonic-3.5`
-  (`app/ui/src/constants.js`). New channels therefore normally run
-  `sonic-3.5`; `sonic-2` remains the legacy floor.
-- Cartesia `sonic-2` uses the legacy request shape: `voice_id` plus
-  `_experimental_voice_controls` with string speed labels and weighted emotion lists.
-- Cartesia `sonic-3` and `sonic-3.5` use the generation-config request shape:
-  `voice={"mode":"id","id":...}`, numeric `generation_config.speed`, and a
-  single `generation_config.emotion` value. Unknown Cartesia model generations
-  must fail clearly instead of silently reusing the wrong request format.
-- Cartesia pronunciation dictionaries are configured per `ChannelVoice` with
-  `cartesia_pronunciation_dict_id`; when unset, no pronunciation dictionary
-  field is sent.
-- Cartesia long-form scripts with `[INTRO]`, `[SECTION N]`, and `[OUTRO]`
+- ElevenLabs is this pipeline's sole TTS provider (CLAUDE.md §2 — Cartesia
+  support was removed by Phase 0 of
+  `code_report/elevenlabs_audio_design_roadmap.md`); there is no
+  provider-selection branch left in `generate_audio()` to abstract over.
+- `eleven_v3` long-form scripts with `[INTRO]`, `[SECTION N]`, and `[OUTRO]`
   markers are sent as one TTS request per section so deterministic section
-  delivery can vary emotion/intensity across the narrative arc.
+  delivery can vary emotion/intensity across the narrative arc. Non-v3
+  ElevenLabs models keep the legacy char-limit chunking path and
+  channel-level delivery (no per-section variation).
 - Multi-chunk TTS audio stitching uses ffmpeg re-encoding and inserts a short
   deterministic silence pad between chunks to avoid abrupt section-boundary
   joins. **ffmpeg re-encoding is mandatory whenever there is more than one
@@ -4433,7 +4358,7 @@ Rules:
 - Missing/unknown section metadata and child-short flat narration fall back to
   the configured channel-level emotion and speed profile; audio generation must
   not fail solely because section delivery cannot be inferred.
-- ElevenLabs v3 uses the same deterministic section delivery selector as Cartesia, resolves `VoiceSettings` per section, and adds one deterministic v3 audio tag per marked section; non-v3 ElevenLabs models remain the configured provider/legacy char-chunk path.
+- ElevenLabs v3 uses the deterministic section delivery selector, resolves `VoiceSettings` per section, and adds one deterministic v3 audio tag per marked section; non-v3 ElevenLabs models remain the legacy char-chunk path.
 - Voice, model, pronunciation dictionary, and fallback delivery choices come from `channel_voices`.
 - **Loudness normalization (roadmap Phase A3, operator video-output audit):**
   a real production run measured a parent's EN narration at -22.4 LUFS
@@ -4454,8 +4379,8 @@ Rules:
   (`_concat_mp3_chunks()`, `measure_audio_duration_ms()`), so a missing/failing
   ffmpeg raises `RuntimeError` here the same way those do rather than
   silently skipping normalization. Applied unconditionally at both of
-  `generate_audio()`'s return points — the single point every provider path
-  (Cartesia and ElevenLabs, single-chunk and multi-chunk alike) funnels
+  `generate_audio()`'s return points — the single point every path
+  (single-chunk and multi-chunk alike) funnels
   through — so no call site needs its own opt-in. Empty input returns empty
   output unchanged. Never runs on the skip-on-disk TTS resume path (an
   already-generated file on disk was normalized once, at generation time,
@@ -4466,8 +4391,8 @@ Rules:
   audio at known loudness and to independently re-measure the normalized
   result via a second `ebur128` pass (not a mock of the effect); covers a
   quiet source pulled up to target, a loud source pulled down to target, the
-  ffmpeg-failure error path, and that both `generate_audio()` provider
-  branches actually route their result through it.
+  ffmpeg-failure error path, and that `generate_audio()` actually routes its
+  result through it.
 - **Interior-silence compression (pre-next-test roadmap Tier 1 R1):** a real
   production run measured 31% of a 12:40 video as near-digital silence (219
   gaps ≥0.5s, median 1.1s) — paragraph-per-sentence scripts × ElevenLabs v3
@@ -4485,8 +4410,7 @@ Rules:
   finding 1) measured this flattening as an audible, metronomic "assembled
   from chunks" rhythm, since every capped pause came out bit-for-bit
   identical. Leading silence is never removed.
-  **Applied per TTS chunk, in both
-  provider paths, BEFORE `_concat_mp3_chunks()` and BEFORE
+  **Applied per TTS chunk, BEFORE `_concat_mp3_chunks()` and BEFORE
   `_compute_section_boundaries()`** — the chunk list handed to boundary
   computation is the compressed one, so `section_boundaries`, Whisper,
   beats, and captions all derive from the same compressed audio and can
@@ -4512,18 +4436,16 @@ Rules:
   bytes (roadmap Phase B1):** the second element is a list of
   `{"section_type", "section_index", "start_ms", "end_ms"}` dicts describing
   each `[INTRO]`/`[SECTION N]`/`[OUTRO]` section's real span in the final
-  audio — `[]` when the script had no section markers, or the provider/model
-  path can't guarantee one TTS chunk per section (the legacy non-v3
-  ElevenLabs char-limit chunking path, `_chunk_script_at_sections()`, can
-  merge several sections into one chunk to stay under `max_chars`; boundary
-  tracking is skipped entirely for it rather than computed from
-  unreliable data). Cartesia (always one chunk per section) and ElevenLabs
-  `eleven_v3` (same) both track it; every other ElevenLabs model does not.
-  `tts._generate_cartesia_audio()` likewise returns a 3-tuple (`concatenated
-  bytes, per-chunk bytes list, per-chunk section metadata`) so
-  `generate_audio()`'s shared `_finalize_audio_with_boundaries()` helper
-  (normalize loudness, then compute boundaries) can consume either
-  provider's chunks identically.
+  audio — `[]` when the script had no section markers, or the model path
+  can't guarantee one TTS chunk per section (the legacy non-v3 ElevenLabs
+  char-limit chunking path, `_chunk_script_at_sections()`, can merge several
+  sections into one chunk to stay under `max_chars`; boundary tracking is
+  skipped entirely for it rather than computed from unreliable data).
+  ElevenLabs `eleven_v3` (always one chunk per section) tracks it; every
+  other ElevenLabs model does not. `generate_audio()`'s shared
+  `_finalize_audio_with_boundaries()` helper (normalize loudness, then
+  compute boundaries) consumes the per-chunk bytes list and per-chunk
+  section metadata the eleven_v3 branch collects.
 - **`tts._compute_section_boundaries(section_meta, chunk_bytes_list,
   final_duration_ms)`** is the deterministic (no AI call) boundary
   calculator: it ffprobe-measures each pre-concatenation chunk's own real
@@ -4585,47 +4507,23 @@ this pass):
   long-form `settings.audio_max_interior_silence_ms` of 650) and
   `settings.short_audio_dramatic_silence_max_ms` (default 500, vs. the
   long-form `_DRAMATIC_SILENCE_MAX_MS` of 900) for the two deliberately-longer
-  "dramatic" gaps a chunk may still carry. Threaded through both provider
-  paths (`_generate_cartesia_audio()`, and `generate_audio()`'s ElevenLabs
-  branch) before `_concat_mp3_chunks()`/`_compute_section_boundaries()`,
+  "dramatic" gaps a chunk may still carry. Threaded through `generate_audio()`'s
+  ElevenLabs branch before `_concat_mp3_chunks()`/`_compute_section_boundaries()`,
   exactly like the long-form cap already was (Tier 1 R1, §10.4).
 - **TikTok narration speed multiplier.** `settings.short_tts_speed_multiplier`
-  (default 1.10) is applied only to TTS models with a real speed control:
-  `_resolve_voice_settings()` multiplies the resolved ElevenLabs
-  `VoiceSettings.speed` for every model except `eleven_v3`, and
-  `_resolve_cartesia_numeric_speed()` multiplies Cartesia's numeric
-  `generation_config.speed` (sonic-3/sonic-3.5). **`eleven_v3` is
+  (default 1.10) is applied only to ElevenLabs models with a real speed
+  control: `_resolve_voice_settings()` multiplies the resolved
+  `VoiceSettings.speed` for every model except `eleven_v3`. **`eleven_v3` is
   deliberately excluded** — ElevenLabs' v3 (alpha) model exposes no numeric
   speed control at all (pacing there is controlled entirely through audio
   tags/punctuation; see `AUDIO_TAGS_INSTRUCTION` and this model's dedicated
   `_apply_pacing_markers()`/`TTS_BLOCK` branches above), and this codebase is
   not permitted to verify undocumented provider behavior against the live
   API (§19.1) — sending a value it may silently ignore is not the same as
-  controlling it. Cartesia sonic-2's legacy request shape has no numeric
-  speed field at all (a 4-value string enum instead,
-  `_CARTESIA_SPEED_MAP`), so `_build_cartesia_tts_kwargs()` steps the
-  resolved `speed_profile` up one discrete tier instead
-  (`_CARTESIA_SHORT_SPEED_STEP_UP`), only when the multiplier is configured
-  above 1.0.
+  controlling it.
 
 Runtime proof (real ffmpeg for the silence-cap assertions, no live API
 calls): `tests/test_short_native_pacing.py`.
-
-#### `ChannelVoice.cartesia_pronunciation_dict_id`
-
-File:
-
-```text
-app/models/channel_voices.py
-```
-
-Rules:
-
-- Nullable per-language Cartesia pronunciation dictionary id.
-- Used only by Cartesia Sonic 3 / Sonic 3.5 request formatting.
-- Allows unusual or invented words to be forced through a configured Cartesia
-  pronunciation dictionary without hardcoding story-specific words in code.
-- Existing `NULL` values mean omit the pronunciation dictionary field entirely.
 
 #### `prepare_script_for_tts`
 
@@ -4701,9 +4599,8 @@ given decision.
   former `_review_pause_marker_placement()` pass because it ran once per
   section/chunk for little quality gain.
 - Section-unit delivery selection (`_select_section_delivery()`, Phase 11.4).
-- Provider request-payload construction (`_build_cartesia_tts_kwargs()` and
-  the ElevenLabs equivalent in `generate_audio()`, Phase 11.3).
-- Pronunciation dictionaries (`ChannelVoice.cartesia_pronunciation_dict_id`).
+- Provider request-payload construction (the ElevenLabs `VoiceSettings`/audio-tag
+  construction in `generate_audio()`, Phase 11.3).
 - Audio generation and chunk stitching (`_concat_mp3_chunks()`, Phase 11.6).
 
 Agent 3 never rewrites narration words, reorders sentences, or changes
@@ -4719,7 +4616,11 @@ ownership-boundary change and requires an explicit CLAUDE.md update in the
 same change set, per §32 — not a silent expansion of what either agent's
 existing functions already do.
 
-#### Real Agent 3 TTS runtime flow (Cartesia path, the default)
+#### Real Agent 3 TTS runtime flow (`eleven_v3`, the default)
+
+ElevenLabs is this pipeline's sole TTS provider (CLAUDE.md §2/§10.3 —
+Cartesia support was removed by Phase 0 of
+`code_report/elevenlabs_audio_design_roadmap.md`).
 
 ```text
 voice_script (full narrator text, may carry [INTRO]/[SECTION N]/[OUTRO] markers)
@@ -4740,14 +4641,20 @@ prepare_script_for_tts(unit_text, tone=delivery.emotion, ...):
                                               evidence scoring, not opener-matching
                                               alone                                  (11.5)
 ↓
-_build_cartesia_tts_kwargs()         — legacy request shape for sonic-2, or the
-                                        generation_config shape (numeric speed,
-                                        single emotion, optional pronunciation
-                                        dictionary id) for sonic-3/sonic-3.5         (11.3)
+_with_elevenlabs_v3_delivery_tag()   — prefixes one deterministic v3 audio tag per
+                                        section (`[whispers]` for intro/early buildup,
+                                        `[dramatic pause]` for late buildup, `[gasps]`
+                                        for climax-titled sections, `[sighs]` for
+                                        outro), replacing a generic leading
+                                        `[dramatic pause]` slow-open but yielding to
+                                        any other script-embedded leading tag         (11.3)
 ↓
-client.tts.bytes()                   — Cartesia provider call, one per section unit
+_resolve_voice_settings()            — per-section VoiceSettings (stability/style/
+                                        similarity/speed) from emotion + speed_profile (11.3)
 ↓
-WAV → MP3 per unit
+client.text_to_speech.convert()      — ElevenLabs provider call, one per section unit
+↓
+mp3 bytes per unit
 ↓ (after all units)
 _concat_mp3_chunks()                 — ffmpeg re-encode + a short deterministic
                                         silence pad between chunks, to avoid abrupt
@@ -4756,16 +4663,11 @@ _concat_mp3_chunks()                 — ffmpeg re-encode + a short deterministi
 final MP3 audio bytes
 ```
 
-The ElevenLabs path (`provider="elevenlabs"`) now branches by model. For
-`eleven_v3`, long-form section-marked scripts use `_split_script_into_section_units()`
-just like Cartesia, run `_select_section_delivery()` for each section, resolve
-per-section `VoiceSettings`, and prefix one deterministic v3 audio tag per
-section (`[whispers]` for intro/early buildup, `[dramatic pause]` for late
-buildup, `[gasps]` for climax-titled sections, `[sighs]` for outro). This keeps
-horror/reveal/somber delivery from being silently discarded when an operator
-chooses ElevenLabs v3. Non-v3 ElevenLabs models keep the legacy character-limit
-chunking path (`_chunk_script_at_sections()`) and channel-level delivery.
-Every ElevenLabs chunk still runs through `prepare_script_for_tts()` (so Phase
+Non-v3 ElevenLabs models (`eleven_multilingual_v2`, `eleven_flash_v2_5`)
+keep the legacy character-limit chunking path (`_chunk_script_at_sections()`)
+and static channel-level delivery — no per-section variation, no v3 audio
+tags. Every ElevenLabs chunk (v3 or not) still runs through
+`prepare_script_for_tts()` (so Phase
 11.5's reveal-gated deterministic pacing applies identically). The three
 independent v3 tag sources never stack on one sentence (fresh full-system
 audit §2.6 P-6): the pacing inserter skips a sentence already carrying any
@@ -4801,18 +4703,19 @@ non-existent audit — see the Phase 11 close-out report,
 ```text
 ✓ 11.1  Sentence rhythm improvements (Agent 2)
 ✓ 11.2  Deterministic-only TTS prep; Haiku pause-marker reviewer retired by roadmap 5.2 (Agent 3)
-✓ 11.3  Cartesia Sonic 3 / Sonic 3.5 migration (Agent 3)
+✓ 11.3  Provider request-payload construction — ElevenLabs VoiceSettings/audio-tag
+        request shaping (Agent 3); originally also covered a Cartesia Sonic 3/3.5
+        request-shape migration, removed entirely by Phase 0 of
+        code_report/elevenlabs_audio_design_roadmap.md
 ✓ 11.4  Section emotion/intensity variation (Agent 3)
 ✓ 11.5  Reveal-beat deterministic pause logic (Agent 3)
 ✓ 11.6  Chunk-boundary stitching mitigation (Agent 3)
 ```
 
-Status: **COMPLETE** at the code level. The Phase 11.3 migration
-(`alembic/versions/003_add_cartesia_pronunciation_dict_id.py`) has been
-applied to the local dev database — `channel_voices.cartesia_pronunciation_dict_id`
-exists. (This was previously tracked here as an open operational item; it
-was surfaced by a real `test_full_pipeline.py --confirm` run failing with
-`UndefinedColumn`, then resolved by running `alembic upgrade head`.)
+Status: **COMPLETE** at the code level. Migration `003_add_cartesia_pronunciation_dict_id.py`
+(applied historically for Phase 11.3's Cartesia request formatting) was
+reverted by migration `020_remove_cartesia_voice_support.py` — the
+`channel_voices.cartesia_pronunciation_dict_id` column no longer exists.
 
 #### Future Phase Safety
 
@@ -5670,9 +5573,9 @@ drift to within one section (~2-3s) rather than the whole video's length.
 
 Runtime proof: `tests/test_section_anchored_visual_timing.py` — real
 ffmpeg-measured `tts._compute_section_boundaries()` unit tests; a real
-end-to-end `tts.generate_audio()` Cartesia-path test (real WAV generation +
-real ffmpeg encode/concat/normalize, only a fake `cartesia` SDK module as
-the paid boundary) proving real per-section boundaries track each section's
+end-to-end `tts.generate_audio()` `eleven_v3`-path test (real mp3 chunk
+generation via ffmpeg + real ffmpeg encode/concat/normalize, only a fake
+ElevenLabs client as the paid boundary) proving real per-section boundaries track each section's
 actual (different) spoken duration, not a naive equal split; every
 `_build_section_anchor_map()` fallback reason; a concrete side-by-side
 comparison proving `_remap_beats_timing_per_section()`'s result differs
@@ -8803,7 +8706,6 @@ Expected useful constraints:
 Do not run commands that call real external services:
 
 - Claude API
-- Cartesia
 - ElevenLabs
 - fal.ai
 - OpenAI Whisper
@@ -8893,7 +8795,7 @@ A runtime proof must:
 - use local/dev execution — a real local database and real application
   code for the entire internal chain under test, not a mocked-out version
   of the logic being proven;
-- stub **only** paid external APIs (Claude, fal.ai, ElevenLabs, Cartesia,
+- stub **only** paid external APIs (Claude, fal.ai, ElevenLabs,
   OpenAI Whisper, Remotion render execution, etc.) — never the internal
   functions whose data-flow correctness is being proven;
 - capture the actual persisted or observed values (e.g. the real
@@ -9598,7 +9500,6 @@ Expected important environment variables:
 DATABASE_URL
 REDIS_URL
 ANTHROPIC_API_KEY
-CARTESIA_API_KEY
 ELEVENLABS_API_KEY
 OPENAI_API_KEY
 FAL_KEY
@@ -9723,8 +9624,7 @@ A pipeline change is done only when:
 
 ## 37. Voice choice for the tests
 
-- ElevenLabs: provider=elevenlabs, tts_model=eleven_v3, voice_id=nzFihrBIvB34imQBuxub
-- Cartesia:   provider=cartesia,   tts_model=sonic-3.5, voice_id=65209f8e-6140-4a20-b819-3cc2e21da19b
+- ElevenLabs (sole provider): provider=elevenlabs, tts_model=eleven_v3, voice_id=nzFihrBIvB34imQBuxub
 
 ---
 

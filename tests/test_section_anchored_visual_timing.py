@@ -12,13 +12,14 @@ to remap beats section-by-section instead of video-wide
 (`visual_orchestrator.py`), bounding drift to within one section.
 
 This file proves, with only paid external boundaries stubbed (no Claude, no
-fal.ai, no real Cartesia/ElevenLabs network calls — CLAUDE.md §19.1):
+fal.ai, no real ElevenLabs network calls — CLAUDE.md §19.1):
   1. `tts._compute_section_boundaries()` — real ffmpeg-measured chunk
      durations, correctly rescaled and contiguous.
-  2. `tts.generate_audio()`'s Cartesia path — real WAV generation + real
-     ffmpeg encode/concat/normalize, with a fake `cartesia` SDK boundary —
-     produces real, non-uniform per-section boundaries matching each
-     section's actual (different) spoken duration.
+  2. `tts.generate_audio()`'s ElevenLabs `eleven_v3` path (the pipeline's
+     sole TTS provider, CLAUDE.md §2/§10.3) — real mp3 chunk generation +
+     real ffmpeg encode/concat/normalize, with a fake ElevenLabs client
+     boundary — produces real, non-uniform per-section boundaries matching
+     each section's actual (different) spoken duration.
   3. `visual_orchestrator._build_section_anchor_map()` — every fallback
      reason (missing data, count mismatch, structural mismatch, degenerate
      span) correctly refuses to guess a correspondence.
@@ -36,14 +37,11 @@ fal.ai, no real Cartesia/ElevenLabs network calls — CLAUDE.md §19.1):
 from __future__ import annotations
 
 import json
-import math
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 import uuid
-import wave
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -52,57 +50,6 @@ sys.modules.setdefault("fal_client", SimpleNamespace(SyncClient=None, FalClientE
 sys.modules.setdefault("elevenlabs", SimpleNamespace(ElevenLabs=object))
 sys.modules.setdefault("elevenlabs.types", SimpleNamespace(VoiceSettings=object))
 sys.modules.setdefault("openai", SimpleNamespace(OpenAI=object))
-
-
-class _FakeTTS:
-    """Fake cartesia.Cartesia().tts — returns real WAV tones of a
-    caller-configured, per-call duration so real per-section timing is
-    genuinely proportional to real (different) content, not uniform."""
-
-    def __init__(self, durations_sec: list[float]):
-        self._durations_sec = durations_sec
-        self.calls: list[dict] = []
-
-    def bytes(self, **kwargs):
-        index = len(self.calls)
-        self.calls.append(kwargs)
-        seconds = self._durations_sec[index]
-        sample_rate = 22_050
-        frame_count = int(sample_rate * seconds)
-        frames = bytearray()
-        amplitude = 12_000
-        freq = 300.0 + index * 40.0
-        for i in range(frame_count):
-            sample = int(amplitude * math.sin(2.0 * math.pi * freq * i / sample_rate))
-            frames.extend(struct.pack("<h", sample))
-        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
-            with wave.open(tmp.name, "wb") as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(sample_rate)
-                wav_file.writeframes(bytes(frames))
-            return Path(tmp.name).read_bytes()
-
-
-class _FakeCartesiaClient:
-    def __init__(self, durations_sec: list[float]):
-        self.tts = _FakeTTS(durations_sec)
-
-    def __call__(self, api_key=None):
-        return self
-
-
-def _install_fake_cartesia(durations_sec: list[float]):
-    fake_client = _FakeCartesiaClient(durations_sec)
-    sys.modules["cartesia"] = SimpleNamespace(Cartesia=fake_client)
-    # A minimal cartesia.tts.TTS with a .bytes(**kwargs) signature — enough
-    # for _cartesia_sdk_supports_generation_config()'s introspection to
-    # succeed cleanly instead of hitting its ModuleNotFoundError fail-safe
-    # (harmless either way for tts_model="sonic-2" below, but this keeps
-    # the test output free of an unrelated expected-warning log line).
-    fake_tts_module = SimpleNamespace(TTS=SimpleNamespace(bytes=lambda self, **kwargs: b""))
-    sys.modules["cartesia.tts"] = fake_tts_module
-    return fake_client
 
 
 def _make_real_mp3_chunk(seconds: float, freq: float = 440.0) -> bytes:
@@ -173,17 +120,40 @@ class ComputeSectionBoundariesTest(unittest.TestCase):
         self.assertEqual(tts._compute_section_boundaries(section_meta, chunks, 0), [])
 
 
-# ── 2. generate_audio() Cartesia path — real end-to-end, fake SDK boundary ──
+# ── 2. generate_audio() ElevenLabs eleven_v3 path — real end-to-end, fake SDK boundary ──
 
-class GenerateAudioCartesiaSectionBoundariesTest(unittest.TestCase):
+class _FakeElevenLabsConvert:
+    """Fake ElevenLabs client.text_to_speech — returns a real mp3 chunk of a
+    caller-configured, per-call duration so real per-section timing is
+    genuinely proportional to real (different) content, not uniform."""
+
+    def __init__(self, durations_sec: list[float]):
+        self._durations_sec = durations_sec
+        self.calls: list[dict] = []
+
+    def convert(self, **kwargs):
+        index = len(self.calls)
+        self.calls.append(kwargs)
+        seconds = self._durations_sec[index]
+        freq = 300.0 + index * 40.0
+        return [_make_real_mp3_chunk(seconds, freq=freq)]
+
+
+class _FakeElevenLabsClient:
+    def __init__(self, durations_sec: list[float]):
+        self.text_to_speech = _FakeElevenLabsConvert(durations_sec)
+
+
+class GenerateAudioElevenLabsSectionBoundariesTest(unittest.TestCase):
     def test_real_per_section_boundaries_reflect_real_unequal_section_durations(self):
         durations = [0.25, 0.70, 0.40, 0.15]  # INTRO, SECTION 1, SECTION 3, OUTRO
-        fake_client = _install_fake_cartesia(durations)
+        fake_client = _FakeElevenLabsClient(durations)
 
         voice = SimpleNamespace(
-            provider="cartesia", voice_id="voice-test", tts_model="sonic-2",
+            provider="elevenlabs", voice_id="voice-test", tts_model="eleven_v3",
             emotion="dramatic", speed_profile="normal", speed_override=None,
-            cartesia_pronunciation_dict_id=None,
+            v3_stability_preset="natural", stability_override=None,
+            similarity_override=None, style_override=None, use_speaker_boost=True,
         )
         script = "\n".join([
             "[INTRO]",
@@ -196,9 +166,14 @@ class GenerateAudioCartesiaSectionBoundariesTest(unittest.TestCase):
             "The house was silent after that.",
         ])
 
-        audio_bytes, boundaries = tts.generate_audio(script, voice, is_short_episode=False)
+        original_get_client = tts.get_client
+        tts.get_client = lambda: fake_client
+        try:
+            audio_bytes, boundaries = tts.generate_audio(script, voice, is_short_episode=False)
+        finally:
+            tts.get_client = original_get_client
 
-        self.assertEqual(len(fake_client.tts.calls), 4)
+        self.assertEqual(len(fake_client.text_to_speech.calls), 4)
         self.assertGreater(len(audio_bytes), 0)
         self.assertEqual(len(boundaries), 4)
         self.assertEqual(

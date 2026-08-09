@@ -78,7 +78,7 @@ class ShortsPromptRuntimeTest(unittest.TestCase):
                 long_voice_script="Complete grounded narration.",
                 blueprint={"final_payoff": "The army survives."},
                 channel=_channel(),
-                channel_voice=SimpleNamespace(tts_model="sonic-2", provider="cartesia"),
+                channel_voice=SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs"),
                 narration_pov="first_person_storytime",
             )
 

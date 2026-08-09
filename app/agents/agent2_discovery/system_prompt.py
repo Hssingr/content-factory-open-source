@@ -190,36 +190,6 @@ paragraphs; a standalone Short at most 3-4 paragraph breaks in total.
 """
 
 TTS_BLOCK: dict[str, str] = {
-    # ── Cartesia ──────────────────────────────────────────────────────────────
-    "sonic-2": (
-        _TTS_SHARED_CORE + """
-
-Performance writing — Cartesia sonic-2:
-The voice_script must be written for SPOKEN DRAMATIC PERFORMANCE, not for reading.
-Every sentence must carry a clear emotional direction that the voice can perform:
-curiosity, tension, revelation, dread, warmth, disbelief, urgency — match the story's tone.
-
-Sentence rhythm — vary it deliberately:
-- Short punchy sentences (3–7 words) at moments of tension or revelation.
-- Longer flowing sentences (12–18 words) for buildup, context, or atmosphere.
-- Rhetorical questions to create curiosity gaps: "Why would anyone do this?" not \
-"Nobody understood why."
-- Never write flat declarative chains: "X happened. Then Y happened. Then Z happened." \
-This is a report. Write a performance.
-
-Pacing cues via punctuation — Cartesia responds to punctuation for prosody:
-- "..." — pause before a reveal. The voice breathes here. Use once per section, \
-at the highest-tension moment. Place it BEFORE the shocking word or sentence.
-- "—" — an abrupt cut. The thought was going one way and suddenly changes. \
-Use for pivots, contradictions, and interruptions.
-- Comma clusters — for breathless pacing, several short clauses separated by commas \
-create a racing, building effect. Use when events are happening fast.
-- A blank line between paragraphs = a full breath pause. Use it between major beats, \
-not between every sentence.
-
-Do NOT use [tags] of any kind — Cartesia does not support audio expression tags.\
-"""
-    ),
     # ── ElevenLabs ────────────────────────────────────────────────────────────
     "eleven_multilingual_v2": (
         _TTS_SHARED_CORE + """
@@ -253,7 +223,6 @@ Pacing — eleven_flash_v2_5:
 }
 
 _TTS_FALLBACK: dict[str, str] = {
-    "cartesia":   "sonic-2",
     "elevenlabs": "eleven_multilingual_v2",
 }
 
@@ -262,18 +231,17 @@ def with_tts_block(prompt: str, tts_provider: str, tts_model: str) -> str:
     """Append the TTS writing constraints for the given provider and model to a prompt.
 
     Falls back to the provider's default model block for unknown model strings:
-      - Cartesia → "sonic-2" block
       - ElevenLabs → "eleven_multilingual_v2" block
 
     Args:
         prompt:       Existing system prompt string.
-        tts_provider: TTS provider identifier ("cartesia" | "elevenlabs").
-        tts_model:    Provider-specific model ID (e.g. "sonic-2", "eleven_v3").
+        tts_provider: TTS provider identifier ("elevenlabs").
+        tts_model:    Provider-specific model ID (e.g. "eleven_v3").
 
     Returns:
         Prompt string with the relevant TTS_BLOCK appended.
     """
-    fallback = _TTS_FALLBACK.get(tts_provider, "sonic-2")
+    fallback = _TTS_FALLBACK.get(tts_provider, "eleven_multilingual_v2")
     block = TTS_BLOCK.get(tts_model, TTS_BLOCK[fallback])
     return prompt + "\n\n" + block
 
@@ -449,7 +417,7 @@ Strict rules:
 def build_native_system_prompt(
     script_format: str,
     tts_model: str,
-    tts_provider: str = "cartesia",
+    tts_provider: str = "elevenlabs",
     audio_tags_enabled: bool = False,
     content_kind: str = "parent_long_form",
 ) -> str:
@@ -462,7 +430,7 @@ def build_native_system_prompt(
         script_format:      Format key for the target language's output. Only consulted
                             for ``content_kind="parent_long_form"`` — see content_kind.
         tts_model:          TTS model ID for the target-language voice.
-        tts_provider:       TTS provider ("cartesia" | "elevenlabs").
+        tts_provider:       TTS provider ("elevenlabs").
         audio_tags_enabled: Channel-level opt-in for ElevenLabs v3 audio tags.
         content_kind:       "parent_long_form" (default) or "child_short" (Phase 12.4).
                             ``content_kind="child_short"`` always selects the dedicated
@@ -489,7 +457,7 @@ def build_native_system_prompt(
         content_kind, script_format, base_name,
     )
 
-    fallback = _TTS_FALLBACK.get(tts_provider, "sonic-2")
+    fallback = _TTS_FALLBACK.get(tts_provider, "eleven_multilingual_v2")
     tts = TTS_BLOCK.get(tts_model, TTS_BLOCK[fallback])
     grammar_rule = """
 
@@ -942,8 +910,8 @@ def generate_section(
     visual_intent_accumulator: dict,
     channel,
     script_format: str = "youtube_long",
-    tts_model: str = "sonic-2",
-    tts_provider: str = "cartesia",
+    tts_model: str = "eleven_v3",
+    tts_provider: str = "elevenlabs",
     audio_tags_enabled: bool = False,
     primary_required_turn: str | None = None,
     future_uncovered_turns: list[str] | None = None,
@@ -967,7 +935,7 @@ def generate_section(
         channel:                 Channel ORM object (niche, tone).
         script_format:           Format key for TTS_BLOCK selection.
         tts_model:               TTS model ID.
-        tts_provider:            TTS provider ("cartesia" | "elevenlabs").
+        tts_provider:            TTS provider ("elevenlabs").
         audio_tags_enabled:      ElevenLabs v3 audio tag opt-in.
         primary_required_turn:   The single earliest uncovered major_turn this section must
                                  primarily advance. Injected as "MUST primarily advance this
@@ -1337,8 +1305,8 @@ def generate_native_script(
     tone: str,
     script_format: str = "youtube_long",
     audio_tags_enabled: bool = False,
-    tts_model: str = "sonic-2",
-    tts_provider: str = "cartesia",
+    tts_model: str = "eleven_v3",
+    tts_provider: str = "elevenlabs",
     hook_context: str | None = None,
     content_kind: str = "parent_long_form",
     narration_pov: str = "third_person",
@@ -1360,7 +1328,7 @@ def generate_native_script(
                             consulted when ``content_kind="parent_long_form"``.
         audio_tags_enabled: Channel-level opt-in for ElevenLabs v3 audio tags.
         tts_model:          TTS model ID for the target-language voice.
-        tts_provider:       TTS provider ("cartesia" | "elevenlabs").
+        tts_provider:       TTS provider ("elevenlabs").
         hook_context:       Optional pre-built HOOK_CONTEXT string (from optimize_intro or
                             extracted inline). If None, extracted from voice_script.
         content_kind:       "parent_long_form" (default) or "child_short" (Phase 12.4).
@@ -1880,8 +1848,8 @@ def generate_short_episode_script(
         anthropic.APIError: On non-retryable Claude API errors.
     """
     import json
-    tts_model    = channel_voice.tts_model if channel_voice else "sonic-2"
-    tts_provider = channel_voice.provider  if channel_voice else "cartesia"
+    tts_model    = channel_voice.tts_model if channel_voice else "eleven_v3"
+    tts_provider = channel_voice.provider  if channel_voice else "elevenlabs"
     system_prompt = with_tts_block(_SHORT_EPISODE_SYSTEM_PROMPT, tts_provider, tts_model)
 
     part_n     = part_plan.get("part", "?")
@@ -2084,8 +2052,8 @@ def generate_solo_short_script(
         ValueError: If Claude returns malformed JSON or missing required keys.
         anthropic.APIError: On non-retryable Claude API errors.
     """
-    tts_model    = channel_voice.tts_model if channel_voice else "sonic-2"
-    tts_provider = channel_voice.provider  if channel_voice else "cartesia"
+    tts_model    = channel_voice.tts_model if channel_voice else "eleven_v3"
+    tts_provider = channel_voice.provider  if channel_voice else "elevenlabs"
     system_prompt = with_tts_block(_SOLO_SHORT_SYSTEM_PROMPT, tts_provider, tts_model)
 
     import json

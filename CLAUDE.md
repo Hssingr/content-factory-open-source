@@ -1125,6 +1125,70 @@ planned SFX on by default, ambience off; child music/ambience reuse parent
 assets when enabled, while Solo Shorts generate their own.** Chunked long-form
 audio-design remains explicitly excluded by roadmap Decision 8.
 
+**Phase 8 mix-stability follow-up (live-canary, 2026-08-11, content
+8087411a-73ec-42e5-9665-2c61b78da068,
+`code_report/audio_image_alignment_and_mix_stability_roadmap.md`).** An
+independent fresh review of a real render measured 7-12 dB transient swings
+still surviving Phase 8's loudnorm pass untouched — traced to loudnorm's
+`LRA` parameter constraining only the file's overall *integrated* loudness
+range, never a moment-to-moment peak swing within it, so a generated
+music/ambience clip's own internal amplitude bursts (a drum hit, a swell)
+passed through the mastering stage exactly as generated. This is the
+"background keeps jumping in volume" symptom, independent of and prior to
+anything the SFX/ducking system does. Two fixes, both in
+`app.services.elevenlabs_audio_client`:
+
+- **Compressor pass ahead of loudnorm, beds only.**
+  `_build_audio_design_filter_chain(asset_type)` (new, pure string builder —
+  no I/O, so tests can assert the exact chain without running ffmpeg) now
+  prepends an `acompressor` filter for `asset_type in ("ambience", "music")`
+  before the existing `loudnorm=I=...:TP=...:LRA=...` stage:
+  `threshold=-20dB` (`_AUDIO_DESIGN_COMPRESSOR_THRESHOLD_DB`,
+  converted to ffmpeg's linear-amplitude convention), `ratio=3`
+  (`_AUDIO_DESIGN_COMPRESSOR_RATIO`), `attack=15ms`/`release=200ms`,
+  `makeup=1`. SFX is unaffected — a short one-shot accent has no comparable
+  sustained-bed dynamics problem, and the chain builder only adds the
+  compressor stage for the two bed asset types. `_LOUDNESS_CACHE_VERSION`
+  was bumped (`loudnorm-v2-bed-lra-4` → `loudnorm-v3-bed-compressor`) so a
+  pre-policy cached asset can never bypass the new mastering chain — the
+  same "bump whenever normalization policy changes" convention this
+  constant already documented.
+- **`_normalize_audio_design_loudness()`'s log line** now also reports
+  `compressed=%s` so a production log makes clear which asset types actually
+  received the extra stage.
+- Runtime proof: `tests/test_audio_design_mixing_mastering.py`'s
+  `test_filter_chain_adds_compressor_for_beds_only` (pure string assertion
+  on the chain builder) and `test_bed_compressor_narrows_the_quiet_to_loud_gap`
+  (real ffmpeg: applies just the compressor stage to a synthetic bed with a
+  quiet floor and two loud bursts, and measures via windowed
+  `volumedetect` that the gap between the burst and the quiet floor
+  measurably narrows — the correct metric; an earlier attempt at this proof
+  used whole-file peak-vs-RMS crest factor and was discarded once real
+  measurement showed loudnorm's own peak-limiting stage masks that
+  particular metric, independent of whether the compressor ran).
+
+**Ducking merge-gap widened for short-form content only.** The Remotion
+ducking envelope (`remotion_builder._build_audio_mix_props`) merges two
+nearby narration speech-ranges into one continuous "speaking" period only
+when the gap between them is small enough — the pre-existing threshold
+(120ms) is well under this pipeline's own 350-500ms short-form
+interior-silence caps (`settings.short_audio_max_interior_silence_ms`/
+`short_audio_dramatic_silence_max_ms`, §10.4), so an ordinary inter-phrase
+pause in a Short was ending the current speech range and starting a new
+one — a full duck release/re-engage cycle on every normal pause, which
+independent measurement of a real render also flagged as background
+instability. `_build_audio_mix_props()` gained a `merge_gap_ms: int = 120`
+parameter (default preserves long-form's exact prior behavior — no call
+site had to change to stay byte-identical); `build_short_props()` passes
+the new `settings.short_audio_duck_merge_gap_ms` (default 600) explicitly,
+`build_main_props()` keeps the 120ms default. Runtime proof:
+`tests/test_audio_design_mixing_mastering.py`'s
+`test_wider_merge_gap_merges_a_pause_the_default_treats_as_separate` (pure
+function proof, same fixture the pre-existing default-gap test uses),
+`test_build_short_props_uses_the_wider_merge_gap_setting`, and
+`test_build_main_props_keeps_the_narrower_long_form_merge_gap` (real props
+builders, real JSON round trip, proving the scoping is short-form-only).
+
 Two real ElevenLabs API surfaces exist, confirmed directly against the
 installed `elevenlabs==2.51.0` SDK (Phase 2 read the real, installed
 `elevenlabs/text_to_sound_effects/client.py` source directly — not just
@@ -1362,6 +1426,7 @@ short_audio_design_allow_music     default True
 short_audio_design_sfx_volume      default 0.9
 short_audio_design_ambience_volume default 0.35
 short_audio_design_music_volume    default 0.30
+audio_design_min_sfx_spacing_ms    default 6000
 ```
 
 `audio_design_enabled`/`audio_design_allow_sfx` are now read by Agent 4's
@@ -1374,6 +1439,103 @@ Phase 9's `short_*` settings apply equally to child and Solo Shorts. They
 default to music + independently planned SFX with ambience disabled; global
 capability flags remain the upper-level gate, so a Short-specific `True`
 never overrides a global `audio_design_allow_* = False`.
+
+**Live-canary mix-quality fixes (content 3ff882b4-6852-4e7e-a854-c638402b8273,
+real run reviewed both by the operator and independently against the
+rendered audio):**
+
+- **SFX cue minimum spacing** — the v1 SFX planner fires a cue on every
+  qualifying beat independently of any other beat's cue; a story whose
+  storyboard naturally produces many beats of one qualifying motif (a
+  hoarding story has many "object" beats) let cues cluster only a few
+  seconds apart — this run fired 11 cues in 87s, including three inside one
+  6-second window, reusing only 3 distinct sounds ("clunk-clunk-clunk"
+  rather than deliberate sound design).
+  `audio_design_planner._apply_sfx_cue_spacing()`, called from
+  `plan_sfx_cues_for_beats()` before any paid generation call, enforces
+  `settings.audio_design_min_sfx_spacing_ms` (default 6000) between kept
+  cues — a greedy forward scan that re-baselines only on a kept cue, so a
+  run of colliding candidates thins to one per window instead of comparing
+  every candidate back to the first. On a collision the lower
+  `beat_intensity` cue is dropped (earlier wins a tie) — deterministic, no
+  AI call. Log: `AUDIO_DESIGN_SFX_CUE_SKIPPED_SPACING`.
+- **SFX cues get no ducking-awareness against the beds** — cross-checking
+  this run's 11 cue timestamps against its own Whisper speech ranges showed
+  essentially every cue fired during active narration, where a ~1s discrete
+  environmental sound is psychoacoustically masked by continuous speech on
+  top of an already-quieter SFX loudness target (-18 LUFS vs narration's
+  -15). Narration itself is never ducked for this (CLAUDE.md's own "sound
+  effects play under narration, never over it" principle would invert if it
+  were) — the only safe lever is extra clearance against the OTHER beds.
+  `AudioDesignTracks.tsx`'s `sfxBedDuckGainAtFrame()` ducks music+ambience
+  (never narration, never the SFX cue itself) by an extra ~7dB
+  (`_SFX_BED_DUCK_MULTIPLIER=0.45`, 80ms attack/200ms release) for the
+  duration of any active SFX cue, layered on top of (never replacing) the
+  existing narration-driven `duckingGainAtFrame()`.
+- **Looped ambience has an audible hard-cut seam** — a single ~30s
+  generated ambience clip is tiled across a longer section via Remotion's
+  native `<Audio loop>` (roadmap §6 Decision 9), which restarts the clip
+  from frame 0 with no crossfade. This run's 87s Short looped its clip
+  ~2.9 times (two seams); if the generated clip has any natural edge
+  amplitude taper — common for an isolated foreground-free sample — each
+  wrap reads as a periodic level dip/jump, a real contributor to "the
+  perceived bed changes noticeably across the video." True crossfaded
+  retiling would need re-mounting multiple `<Audio>` elements per cycle
+  bounded by the source clip's own real length (Remotion has no native
+  crossfading-loop primitive); instead `loopSeamMaskGainAtFrame()` masks
+  every wrap point with a short (260ms), symmetric volume dip centered
+  exactly on the seam — the same "duck the seam" trick loop-sample
+  libraries commonly use, safe because it only needs the already-known clip
+  length, and it turns a hard, audible cut into a brief, deliberate-sounding
+  dip. Applied only when `AmbienceData.loop` is true.
+- **No master loudness/true-peak pass on the actual rendered mix** — every
+  per-asset loudness pass in this pipeline (narration in `tts.py`,
+  music/ambience/SFX in the ElevenLabs audio-design client) normalizes ONE
+  asset alone, before Remotion ever mixes it with the others. Directly
+  measuring a real rendered Short's audio (`ffmpeg loudnorm` analysis)
+  showed true peak at **-0.64 dBTP** — already past the -1.0 dBTP ceiling
+  every individual asset was normalized to, because several already-near-
+  ceiling layers summing at the same instant (SFX overlapping active
+  narration, as above) can exceed any one layer's own ceiling. See §11A.4's
+  `_apply_final_audio_master()` entry for the fix — a genuinely missing
+  render-time stage, not a tuning tweak.
+
+**SFX cue tone-deaf to somber content (live-canary fix, 2026-08-12, content
+254c2605-c5e6-494f-b15e-9d8e52b1558e).** A real production Short tagged its
+memorial/aftermath beat — a row of period gravestones, narrated over
+"Twenty-one people died because nobody listened" — as `motif="object"` +
+`beat_intensity="high"` (a legitimate read of the beat's emotional/narrative
+stakes). The v1 table has no concept of `beat_intensity="high"` meaning
+anything other than "loud, kinetic physical event," so it fired the
+`object`/`high` template verbatim — "a heavy object dropping and clattering
+onto a hard floor" — under the graveside shot, independently flagged by a
+fresh ChatGPT review among a set of cues it judged as "generic editorial
+impact accents" rather than event-specific sound. Cross-referencing that
+review's other flagged timestamps against this run's actual 5 planned cues
+(0s, 14.5s, 22.5s, 81.8s, 95.3s) showed only one genuinely overlapped a real
+cue — the rest were most likely the music track's own compositional
+dynamics, not the SFX system (same false-positive pattern already
+identified in the prior round's §2.7) — so this beat's mismatch is the one
+concretely verified defect from that review, not a signal to broaden the
+SFX system generally.
+
+`audio_design_planner._is_somber_beat_content(beat)` is a pure keyword check
+against the beat's own `visual_intent`/`flux_prompt` text (word-boundary
+regex, case-insensitive — grave, gravestone, cemetery, tombstone, headstone,
+funeral, memorial, mourning, coffin, casket, burial, grieving, eulogy),
+mirroring the same deterministic keyword-matching tradeoff already accepted
+elsewhere in this codebase (`_IMAGE_STYLE_NEGATIVE_CONSTRAINTS`,
+`detect_niche_tone_contradiction()`) rather than adding a v2 AI call.
+`plan_sfx_cues_for_beats()` checks it before the motif/intensity table
+lookup — a matching beat gets `sfx_prompt=""` (no cue planned, no paid
+generation call), overriding whatever the table would otherwise have
+returned, regardless of `beat_intensity`. Log:
+`AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT`. Runtime proof:
+`tests/test_audio_design_sfx_planner.py`'s `SomberBeatContentSuppressionTest`
+— keyword detection (including the word-boundary false-positive guard,
+"engraved" must not match "grave"), suppression wired into
+`plan_sfx_cues_for_beats()`, an ordinary non-somber `object`/`high` beat
+unaffected, and the log line.
 
 Rules:
 
@@ -5350,6 +5512,67 @@ idempotence, telemetry-only unsafe fallback, real prompt assembly, and the INFO
 anchoring marker. Full offline suite: 748 test methods + 145 subtests, zero
 regressions.
 
+**Non-adjacent duplicate hints (live-canary fix, content
+3ff882b4-6852-4e7e-a854-c638402b8273, real run):** `_collapse_duplicate_hint_runs()`
+above only merges CONSECUTIVE beats sharing an identical hint pair. A real
+storyboard batch used the identical 5-word start_hint ("Police search all
+five boroughs") for two beats ten positions apart, and another identical
+start_hint ("Here's what nobody knows yet:") for two beats eight positions
+apart — both real phrases occur exactly once in the narration, so only the
+first beat of each pair could ever be matched; the densely-packed passage
+around them (several beats covering only 1-3 words each, unable to supply a
+genuinely unique 6-10-word hint from their own span) also produced multiple
+independently poor-quality hints nearby. Net effect: 11 of 33 beats (a third
+of that Short, one contiguous ~24-second run) fell back to proportional
+interpolation instead of real Whisper-anchored timing.
+
+- `_blank_non_adjacent_duplicate_hints(beats, language)` runs once, right
+  after `_collapse_duplicate_hint_runs()`, on the full merged beat list (not
+  per sub-call) in `split_into_beats()`. It tracks the first beat to use each
+  normalized `start_hint` (and, independently, each normalized `end_hint`) and
+  blanks that field on every LATER beat that reuses it — never both fields on
+  one beat unless both independently collide, and start_hint/end_hint are
+  checked as separate namespaces since the mapper searches each independently.
+  A blanked hint takes exactly the same "no hint provided" path an
+  already-unlocatable hint already takes (local proportional fallback for that
+  one beat only) — it is not a new failure mode, and it prevents a doomed
+  duplicate search from potentially landing a wrong shrinking-prefix/fuzzy
+  match on an unrelated occurrence of a short sub-phrase elsewhere in the
+  transcript. Log: `STORYBOARD_DUPLICATE_HINT_BLANKED` (per beat, WARNING),
+  `STORYBOARD_DUPLICATE_HINT_BLANKED_SUMMARY` (once per call, WARNING).
+- `PROMPT_VERSION` 5.8: the storyboard prompt's existing "consecutive beats
+  must never share a hint pair" rule now explicitly extends to non-adjacent
+  beats too, and a new rule tells Claude not to create more beats for a fast,
+  short-clause passage than it can supply genuinely distinct hints for —
+  prefer fewer, slightly longer beats over many overlapping micro-beats. This
+  is a compliance aid on top of the deterministic Python backstop above, not
+  a replacement for it.
+- Runtime proof: `tests/test_storyboard_duplicate_hint_blanking.py` (pure
+  unit coverage for the blanking function, plus a real `split_into_beats()`
+  chain proof — only `generate_storyboard_batch` stubbed — showing the
+  duplicate beat degrades cleanly to fallback while its real-anchored
+  neighbours are unaffected) and
+  `tests/test_storyboard_non_adjacent_hint_prompt_rule.py` (static proof the
+  prompt text carries both new rules).
+- **Reveal/climax clause ownership — live-canary follow-up (`PROMPT_VERSION`
+  5.9, content 8087411a-73ec-42e5-9665-2c61b78da068):** a real production
+  Short split a single climax clause ("the vat explodes completely") across
+  two beats' hints — the trigger word landed on one beat while the
+  explosion's own image was pushed onto the next, and that next beat's hint
+  could not be matched to real narration (it started mid-clause, not at a
+  real phrase boundary), so the explosion was never shown at its real
+  timing. A new hard rule, immediately after the pre-existing
+  per-beat reveal-depiction rule, states a single reveal/climax clause must
+  be fully contained within ONE beat's `start_hint`-to-`end_hint` span — the
+  seam between two beats may fall after the climax's own words (e.g. before
+  a following reaction/aftermath clause) but never inside them. Prompt-only;
+  the deterministic Python-side backstop for the Short hook window
+  specifically is `storyboard._split_bundled_hook_beats()` and
+  `_apply_visual_hold_cap()`'s hook-window forcing override, both documented
+  under the "Visual hold cap" entry below. Runtime proof:
+  `tests/test_storyboard_reveal_ownership_prompt_rule.py` (static proof the
+  prompt text carries the new rule, additive to the pre-existing one).
+
 Runtime proof for all of Phase C2/C3/C4 above:
 `tests/test_character_era_style_continuity.py` — real `generate_story_blueprint()`
 call (only `call_claude_structured` stubbed) proving `character_descriptors`/
@@ -5648,10 +5871,28 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   never creates synthetic beats and never touches audio/subtitle timing; a
   terminal beat with no later beat to absorb the remainder is exempt. Each
   shortening is now clamped so the receiving beat always keeps at least
-  `_HOLD_CAP_MIN_REMAINING_SPAN_MS` (500 ms) of its own span — a defensive
-  floor added alongside the revert so this cascading-collapse class of bug
-  can't recur even if either cap is tuned again in the future; a clamp
-  engaging is logged (`*_CASCADE_CLAMPED`), never silent.
+  `_HOLD_CAP_MIN_REMAINING_SPAN_MS` (1000 ms, raised from 500 — live-canary
+  review, 2026-08-10: a receiving beat clamped to the bare 500 ms minimum
+  still read as an accidental flash cut once actually watched, not an edit)
+  of its own span — a defensive floor added alongside the revert so this
+  cascading-collapse class of bug can't recur even if either cap is tuned
+  again in the future; a clamp engaging is logged (`*_CASCADE_CLAMPED`),
+  never silent.
+- **Never drags a real-anchored beat's start earlier (live-canary fix,
+  content 3ff882b4-6852-4e7e-a854-c638402b8273):** before this fix, capping
+  beat *N* unconditionally forced beat *N+1*'s start to the new, earlier
+  boundary — even when beat *N+1* itself carried a real, exact/fuzzy
+  Whisper-matched anchor. A real 87-second Short hit this 12 times across 33
+  beats, each one dragging a real-anchored image in front of the narration
+  point it was actually matched to ("semantic anticipation" — the image
+  appears before the narration reaches the idea it depicts). `_apply_visual_
+  hold_cap()` now checks the next beat's `script_text_missing` flag (set by
+  `_build_beat_section()`, `False` only for a real exact/fuzzy match): when
+  the next beat is a real anchor, the over-cap beat's hold is left alone at
+  that boundary instead (logged `*_SKIPPED_REAL_ANCHOR`) — a slightly longer
+  static hold is a smaller defect than showing the wrong image. The forced
+  shift is unchanged for a fallback/interpolated next beat, which has no
+  real anchor to violate. Runtime proof: `tests/test_parent_visual_hold_cap.py`.
 - The cap is deliberately selected from `is_short_episode` and applied in
   `split_into_beats()` (parent and Solo Short direct-storyboard paths) and
   `remap_beats_for_short()` (child path), after the shared
@@ -5773,6 +6014,132 @@ character the paired audio pacing pass (§10.3/§10.4) fixed. Three
   (`test_child_wrapper_hook_window_uses_tighter_cap`,
   `test_hook_window_never_applies_to_parent_path`,
   `test_hook_window_disabled_when_hook_hold_ms_is_none`).
+
+**Bundled hook beats — live-canary follow-up (2026-08-11, content
+8087411a-73ec-42e5-9665-2c61b78da068).** The round-4 "never drags a
+real-anchored beat's start earlier" fix (above) closed semantic-anticipation,
+but a fresh live run surfaced a new failure mode specific to the Short hook
+window: `generate_storyboard_batch()` sometimes returns one beat whose
+`start_hint`/`end_hint` span covers several distinct sentences bundled
+together (e.g. "the hoop creaks loudly. he shrugs it off. it tears through
+London." as one single beat). When that bundled beat sits inside the hook
+window and its hold exceeds the hook cap, real-anchor protection correctly
+refused to drag the *next* beat's real anchor earlier — but the bundled beat
+itself was left holding its full multi-sentence span, producing a static
+opening image during the exact window a Short most needs fast cuts. This is
+an under-segmentation defect in the storyboard's own beat boundaries, not a
+timing/capping problem, so the fix lives at that layer, backstopped by a
+narrower hold-cap override:
+
+- **`storyboard._split_bundled_hook_beats()`** — wired into
+  `split_into_beats()`, run once, only against the first sub-call of a
+  Short's opening segment (`is_short_episode=True`, `index == 1`,
+  `sub_call_idx == 0`). For every beat starting inside
+  `settings.short_visual_hook_window_ms` (cumulative running total of
+  `suggested_duration_sec`, not real timestamps — real hints/timing are not
+  known yet at this point in the pipeline), it locates that beat's own
+  narration span (from its `start_hint` match position to the next beat's
+  `start_hint` match position, via `_locate_beat_span_in_text()`) and splits
+  it into sentences with the shared `split_sentences()` tokenizer
+  (`app.services.script_checks`). A beat covering at least
+  `_HOOK_BUNDLED_BEAT_MIN_SENTENCES` (2) sentences and at least
+  `_HOOK_SPLIT_MIN_SPAN_WORDS` (6) words is flagged
+  (`STORYBOARD_HOOK_BEAT_BUNDLED`) and re-generated with a single SCOPED
+  `generate_storyboard_batch()` call: `segment_text` is just that beat's own
+  narration span, `target_beat_count` equals its sentence count, and a new
+  `continuation_framing` parameter (`_HOOK_SPLIT_CONTINUATION_FRAMING`) tells
+  Claude this exact span was previously one over-long beat and must become
+  one beat per distinct action/idea. This mirrors the pre-existing
+  shortfall-topup mechanism's shape (a scoped follow-up call for exactly one
+  narration span, §11.4's shortfall-topup entry above) rather than inventing
+  a new mechanism — `_build_word_token_index()`/`_locate_hint_in_tokens()`
+  were factored out of `_locate_uncovered_span()` so both mechanisms share
+  one token-matching implementation. A failed or empty split call
+  (`STORYBOARD_HOOK_BEAT_SPLIT_FAILED`) keeps the original bundled beat
+  unchanged — never blocks the pipeline. Every split logs
+  `STORYBOARD_HOOK_BEAT_SPLIT` (beat count, output tokens). `beat_order` is
+  renumbered contiguously across the full beat list after any split; beats
+  starting after the hook window (`cumulative_suggested_ms >=
+  hook_window_ms`) are never checked.
+- **Hook-window hold-cap backstop** — for whatever the split mechanism
+  above doesn't catch (e.g. a single very long sentence with no internal
+  sentence boundary at all), `_apply_visual_hold_cap()`'s real-anchor
+  protection now has a ceiling *inside the hook window specifically*:
+  `_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE = 2` — once a hook-window
+  beat's hold exceeds `hook_hold_ms * 2`, protection yields and the cap is
+  forced anyway (logged `*_FORCED_DESPITE_REAL_ANCHOR` instead of
+  `*_SKIPPED_REAL_ANCHOR`); a hold within that 2x threshold, or any beat
+  outside the hook window, keeps the round-4 fix's unconditional protection
+  unchanged. A forced shift inside the hook window is judged the smaller
+  defect versus an extreme multi-second static hold at the exact point a
+  Short most needs momentum.
+- See also the paired prompt-side fix ("Reveal/climax clause ownership,"
+  `PROMPT_VERSION` 5.9, above) — a related but separate defect from the same
+  live test, where a climax clause's own trigger word and its image landed
+  on different beats across a real/fallback boundary.
+- Runtime proof: `tests/test_storyboard_hook_bundled_beat_split.py` (unit
+  coverage for `_locate_beat_span_in_text()`/`_split_bundled_hook_beats()`,
+  plus a full `split_into_beats()` chain reproducing the exact
+  three-sentence-bundled-beat defect shape and confirming it becomes three
+  real Whisper-anchored beats plus the original next beat, at exactly two
+  Claude calls, and that parent long-form content never triggers this path)
+  and `tests/test_parent_visual_hold_cap.py`'s hook-multiple-threshold tests
+  (`test_hook_window_real_anchor_protection_yields_past_the_multiple_threshold`,
+  `test_hook_window_real_anchor_protection_still_applies_below_the_multiple_threshold`,
+  `test_hook_multiple_threshold_never_applies_outside_the_hook_window`).
+
+**Hook-multiple threshold recalibrated 2x → 5x — the override itself caused a
+worse regression (live-canary, 2026-08-12, content
+254c2605-c5e6-494f-b15e-9d8e52b1558e).** A fresh live test on a channel with
+longer individual hook sentences hit the exact class of defect the
+`_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE=2` override was meant to
+prevent, except the override itself was the cause: beat 0's real, un-bundled
+narration ("A wall of syrup fifteen feet high swallows a Boston street in
+seconds") genuinely takes ~5.5s to speak — not bundled, a single sentence
+`_split_bundled_hook_beats()` correctly declined to split. At 2x (a 3000ms
+threshold against the 1500ms hook cap), the override forced it down to
+1500ms anyway, cutting the hook visual away mid-sentence and forcing beat 1
+(the steel tank) to start ~4s before its own narration even begins —
+independently confirmed by a fresh ChatGPT review as "the hook visual exits
+too early" / "the next visual anticipates the script." Worse, forcing that
+early cascade pushed beat 2's start forward to land exactly on the
+hook-window boundary (3000ms) — one millisecond outside where hook
+protection applies — where general-region real-anchor protection (still
+unconditional, per the round-4 fix) left it holding the *entire* remaining
+real gap up to beat 3's anchor as an **11.48-second frozen frame**, strictly
+worse than the single oversized hook beat the override exists to prevent.
+
+Root cause verified by direct reproduction, not inference: the exact beats
+and real Whisper transcript for this content were replayed offline through
+`map_storyboard_beats_to_timestamps()` + `_apply_visual_hold_cap()` (no live
+API calls), reproducing the persisted DB timing byte-for-byte, then reproduced
+again with the multiple raised to 5 — confirming beat 0 keeps its full
+natural 5540ms hold, beat 1 starts exactly on its own real anchor (5540ms,
+not forced early), and beat 2's hold drops from 11480ms to 4940ms (a modest,
+expected general-cap overage, not a cascade artifact).
+
+- `_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE` raised from `2` to `5`
+  (threshold 7500ms against the 1500ms hook cap) — `_split_bundled_hook_beats()`
+  already removes the one case this override is meant to catch (multiple
+  narrated ideas bundled into a single beat) *before* hold-cap ever runs; a
+  lone, un-bundled sentence surviving past it is not pathological, just
+  naturally longer than the tiny hook cap. 5x comfortably covers a realistic
+  single hook sentence (measured short-form pace is ~176 wpm / ~2.9
+  words/sec — even a 20-word sentence only needs ~6.9s) while still bounding
+  a genuinely extreme, undetected case.
+- No change to the general-region (outside-the-hook-window) protection rule
+  itself, and no new "general-region extreme-hold override" was added —
+  removing the cascade at its source (stop over-forcing legitimate hook
+  beats) eliminated the downstream 11.48s freeze without needing a second,
+  independent mechanism to catch it after the fact.
+- Runtime proof: `tests/test_parent_visual_hold_cap.py`'s
+  `test_hook_window_cascade_does_not_freeze_a_later_beat` — an end-to-end
+  reproduction of this exact content's beat sequence (three sequential
+  real-anchored beats spanning the hook boundary), proving no cascade and no
+  freeze at the new threshold. The two pre-existing hook-multiple-threshold
+  unit tests were retuned to the new 7500ms boundary (9000ms now triggers
+  forcing; 6000ms — close to this content's own real 5540ms value — stays
+  protected).
 
 #### `_run_parent_visuals` — stale-visuals guard (audit V-6b + roadmap 2d / audit P0-3)
 
@@ -6527,6 +6894,43 @@ work above. Channel-agnostic, deterministic, no new AI-judged loops:
   falls back to the `_STYLE_MARKER_RE`-based slice whenever the chunk-level
   anchor still contains the matched keyword. Runtime proof:
   `tests/test_text_prop_sanitizer_scope.py`.
+- **Plural keyword matching + spelled-out-decade era preservation
+  (live-canary fix, content 3ff882b4-6852-4e7e-a854-c638402b8273, real
+  run)** — a real beat's original, on-topic prompt ("...a stack of freshly
+  printed nineteen forties newspapers sliding off a printing press
+  conveyor...") was reframed into a completely unrelated scene (confirmed by
+  inspecting the actual generated image: a smiling figure beside a wax-sealed
+  parchment letter, no printing press, no 1940s setting). Root cause,
+  confirmed by tracing the match logic: every keyword match in this module —
+  detection (`_TEXT_PROP_KEYWORD_PATTERNS`) and both `_TEXT_PROP_MATERIAL_
+  REFRAMES` lookups — used a strict `\bkeyword\b` boundary that does **not**
+  match a plural form (`\bnewspaper\b` does not match "newspapers"). The
+  correct, content-specific "newspaper" reframe group was therefore never
+  selected; the lookup silently fell through to the generic `motif ==
+  "document"` fallback (`_matched_text_prop_keyword()` still matched via the
+  `motif` field, which is a bare singular tag), producing the wax-seal
+  template with zero connection to the real scene. Separately,
+  `_ERA_DESCRIPTOR_RE` only recognized digit-year eras ("1940s") — this
+  codebase's own storyboard prompts consistently spell decades as words
+  ("nineteen forties", matching the TTS-adjacent narration convention used
+  throughout), so the era-preservation safety net silently failed on almost
+  every real period-story beat, exactly where losing the era matters most.
+  - `_plural_aware_keyword_pattern(keyword)` (`\bkeyword(?:e?s)?\b`,
+    `lru_cache`d) replaces every ad-hoc `\bkeyword\b` match in this module —
+    detection and both reframe-table lookups — so a plural form resolves to
+    its own correct, specific reframe group instead of falling back to a
+    generic, unrelated one.
+  - `_ERA_DESCRIPTOR_RE` gained a `(?:nineteen|eighteen) <decade-word>`
+    alternative (e.g. "nineteen forties", "nineteen forty-seven", "nineteen
+    twenties") alongside the pre-existing digit-year/named-period forms —
+    best-effort, not exhaustive, same accepted tradeoff as every other
+    deterministic keyword heuristic in this codebase.
+  - Runtime proof: `tests/test_text_prop_plural_and_spelled_out_era.py` —
+    reproduces the exact beat-12 content, proves it now resolves to the
+    newspaper-specific reframe (not the document/wax-seal fallback) with
+    both the era phrase and environment preserved, plus a plural/singular
+    matching sweep across every `_TEXT_PROP_KEYWORDS` entry and a regex unit
+    sweep for the new era pattern.
 - **Regime-insignia / hate-symbol rule added to the storyboard prompt**
   (`PROMPT_VERSION` 5.4 → 5.5) — a channel-agnostic rule next to the
   existing era/anachronism paragraph: depict any period, regime, or
@@ -7902,6 +8306,53 @@ Rules:
 - Render 1080×1920.
 - Store as `VideoRender(format="short")`.
 - Output belongs to the child content ID.
+
+#### `_apply_final_audio_master`
+
+File:
+
+```text
+app/agents/agent5_render/services/renderer.py
+```
+
+Live-canary fix (content 3ff882b4-6852-4e7e-a854-c638402b8273, real run) —
+see §7.9 for the full incident. Every per-asset loudness pass in this
+pipeline runs on one asset alone, before Remotion mixes narration + music +
+ambience + SFX into the final render; nothing re-measures the actual mixed
+output. Directly measuring a real rendered Short showed true peak at
+-0.64 dBTP, past the -1.0 dBTP ceiling every individual asset was normalized
+to — several already-near-ceiling layers can sum past any one layer's own
+ceiling even when each was compliant in isolation.
+
+Called at the end of `render_main_video()`, `render_main_video_chunked()`
+(after `_concatenate_chunks()`), and `render_short()` — the three points
+where a fully finalized MP4 exists on disk. Runs one `ffmpeg` pass on the
+already-rendered file: `-c:v copy` (stream copy — the video track is never
+re-encoded, so this is cheap and never touches picture quality) plus
+`-af loudnorm=I=-15.0:TP=-1.0:LRA=11.0 -c:a aac -b:a 320k` — the exact same
+-15 LUFS / -1.0 dBTP target `tts.py`'s `_normalize_loudness()` already
+commits to for narration, single-pass ("dynamic" loudnorm mode) for the
+same simplicity-over-precision reason already accepted there. Writes to a
+temp file first, then `os.replace()`s it over the original — atomic, and the
+original render is never left partially overwritten.
+
+Failure here is never fatal to the render: a non-zero ffmpeg exit or an
+empty/missing temp output logs `AUDIO_FINAL_MASTER_FAILED` and leaves the
+file Remotion already produced exactly as-is — the render is still
+considered successful, matching this codebase's "a post-processing repair
+pass degrades gracefully, it never blocks a render that already succeeded"
+convention (media repair, §11.4). Success logs
+`AUDIO_FINAL_MASTER_APPLIED`. No subprocess timeout (roadmap Tier 2 R6's
+"never add one without an explicit operator decision" rule, §11A.4 above,
+applies here too).
+
+Runtime proof: `tests/test_final_audio_master.py` — real ffmpeg synthesizes
+a deliberately over-loud test MP4 (video + audio) and independently
+re-measures the result via a second `loudnorm` analysis pass, proving the
+true peak is brought back under the target, the video stream is genuinely
+stream-copied (not re-encoded), an already-compliant render is left
+functional, and an unreadable input file is left byte-for-byte untouched
+with no leftover temp artifact.
 
 #### `_collect_technical_blockers`
 
@@ -9636,6 +10087,17 @@ AUDIO_SECTION_BOUNDARIES_COMPUTED
 VISUAL_TIMING_SECTION_ANCHORED
 VISUAL_TIMING_WHOLE_VIDEO_STRETCH_FALLBACK
 VOICE_GENDER_FALLBACK
+STORYBOARD_DUPLICATE_HINT_BLANKED
+PARENT_VISUAL_HOLD_CAP_SKIPPED_REAL_ANCHOR
+SHORT_VISUAL_HOLD_CAP_SKIPPED_REAL_ANCHOR
+AUDIO_DESIGN_SFX_CUE_SKIPPED_SPACING
+AUDIO_FINAL_MASTER_APPLIED
+AUDIO_FINAL_MASTER_FAILED
+STORYBOARD_HOOK_BEAT_BUNDLED
+STORYBOARD_HOOK_BEAT_SPLIT
+STORYBOARD_HOOK_BEAT_SPLIT_FAILED
+SHORT_VISUAL_HOLD_CAP_FORCED_DESPITE_REAL_ANCHOR
+AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT
 ```
 
 Rules:
@@ -9962,6 +10424,8 @@ These are current engineering risks to monitor, not future feature promises.
 | Deferral loops | Child video can defer forever if parent visual pass fails |
 | Metadata auto-approve sweep | A channel with a persistently-`NEEDS_REVIEW` render (or any render that never reaches `RENDERED`) never reaches Agent 6 and therefore never auto-approves metadata — intentional by design (`pickup_rendered_content()` filters on `Content.status == "RENDERED"` only, never on `VideoRender` row existence, per roadmap Check 2 Finding 2.3), not a bug, but worth naming so a future audit doesn't mistake it for one |
 | Thumbnail font-glyph-coverage heuristic | `thumbnail.py`'s `_font_covers_text()` is a bbox-equality probe against a Private-Use-Area codepoint (U+E000), not a real cmap membership check (no `fontTools` dependency exists in this codebase). It assumes the probe codepoint is itself undefined in the bundled font — true for the current Archivo Black text face, but not guaranteed for an icon/symbol font (e.g. Font Awesome) that deliberately assigns real glyphs into the Private Use Area. Any future per-channel font-choice phase (§8.1's still-open pattern, roadmap Open decisions) must re-verify this probe against whichever font it adds, not assume it transfers unchanged |
+| Ambience loop-seam masking is a mitigation, not a true crossfade | `loopSeamMaskGainAtFrame()` (§7.9) dips volume around every loop-wrap point rather than genuinely crossfading two overlapping `<Audio>` elements — Remotion has no native crossfading-loop primitive, and true retiling would need the source clip's own real length as a hard per-iteration ceiling. This turns a hard, audible cut into a brief dip; it does not eliminate the seam's existence. A future phase could implement true multi-`<Audio>` crossfaded retiling if the dip proves audibly insufficient in real review |
+| Visual hold cap can now leave a beat over its content-shape ceiling | `_apply_visual_hold_cap()`'s real-anchor protection (§11.4, live-canary fix) deliberately stops forcing a real-anchored beat's start earlier — the trade-off is that the PRECEDING over-cap beat's hold is left uncapped at that one boundary instead. This is an intentional "wrong timing is worse than a long hold" choice, not an oversight, but it means the hold-cap ceiling (9s parent / 4s Short) is no longer a hard guarantee for every beat in a sequence with enough real anchors packed closely together |
 
 ---
 

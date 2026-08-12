@@ -37,6 +37,7 @@ rather than duplicate a neighbor's image).
 import logging
 import re
 import time
+from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -166,8 +167,27 @@ _TEXT_PROP_FIELDS: tuple[str, ...] = ("flux_prompt", "visual_intent", "motif")
 # were mutated when re-passed through beat building on a segment-level
 # retry). \b-anchored search keeps "case file" and "missing person poster"
 # matching while "documentary", "signature", "denoted", … no longer trigger.
+#
+# Plural-aware (live-canary fix, content 3ff882b4): a real production beat's
+# original prompt read "...a stack of freshly printed nineteen forties
+# newspapers sliding off a printing press conveyor..." — a specific, on-topic,
+# well-grounded scene. A strict `\bnewspaper\b` match does NOT match
+# "newspapers" (the "s" breaks the trailing word boundary), so
+# `derive_text_prop_prompt()`'s reframe-table lookup below silently missed the
+# correct, content-specific "newspaper" reframe group and fell through to a
+# generic `motif=="document"` fallback instead — replacing the newspaper/
+# printing-press scene with an unrelated wax-seal-letter template that Flux
+# then rendered as a completely different scene (a smiling figure with a
+# sealed parchment letter). Every keyword pattern here (and every ad-hoc
+# reframe-table match below) now tolerates an optional trailing "s"/"es" so a
+# plural form of any keyword still resolves to its own specific reframe.
+@lru_cache(maxsize=256)
+def _plural_aware_keyword_pattern(keyword: str) -> "re.Pattern[str]":
+    return re.compile(r"\b" + re.escape(keyword) + r"(?:e?s)?\b")
+
+
 _TEXT_PROP_KEYWORD_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
-    (kw, re.compile(r"\b" + re.escape(kw) + r"\b")) for kw in _TEXT_PROP_KEYWORDS
+    (kw, _plural_aware_keyword_pattern(kw)) for kw in _TEXT_PROP_KEYWORDS
 )
 
 # Phase A3.1: Schnell tends to draw gibberish even when a text-bearing object
@@ -323,10 +343,24 @@ _ENVIRONMENT_PHRASES: dict[str, str] = {
 # prompt's own era/setting lock (CLAUDE.md §11.4 build_continuity_line_from_
 # blueprint) put there. Heuristic, not exhaustive — same accepted tradeoff as
 # every other deterministic keyword check in this codebase.
+#
+# Spelled-out decades (live-canary fix, content 3ff882b4): this codebase's own
+# storyboard prompts consistently spell numbers as words ("nineteen forties
+# Harlem", "It's Harlem, nineteen forty-seven") rather than digits — the same
+# TTS-adjacent convention narration text uses throughout this pipeline. The
+# original digit-only pattern (`[12]\d{3}s`) never matched any of them, so the
+# era-preservation safety net silently failed on almost every real beat from a
+# period story — exactly the content where losing the era matters most. The
+# added alternative matches "nineteen/eighteen <decade-word>" forms
+# ("nineteen forties", "nineteen forty", "nineteen forty-seven") without
+# requiring an exact calendar year.
 _ERA_DESCRIPTOR_RE = re.compile(
     r"\b(?:\d{1,2}(?:st|nd|rd|th)[- ]century|medieval|ancient|victorian|"
     r"edwardian|renaissance|colonial|prehistoric|byzantine|roman|greek|"
-    r"[12]\d{3}s)\b",
+    r"[12]\d{3}s|"
+    r"(?:nineteen|eighteen)[- ](?:twent(?:y|ies)|thirt(?:y|ies)|fort(?:y|ies)|"
+    r"fift(?:y|ies)|sixt(?:y|ies)|sevent(?:y|ies)|eight(?:y|ies)|ninet(?:y|ies)|"
+    r"oh|ten|hundred)(?:-[a-z]+)?)\b",
     re.IGNORECASE,
 )
 
@@ -410,12 +444,12 @@ def derive_text_prop_prompt(beat: dict) -> str:
     beat_order = int(beat.get("beat_order", 0) or 0)
     reframe = None
     for keywords, candidates in _TEXT_PROP_MATERIAL_REFRAMES:
-        if any(re.search(r"\b" + re.escape(keyword) + r"\b", descriptive_haystack) for keyword in keywords):
+        if any(_plural_aware_keyword_pattern(keyword).search(descriptive_haystack) for keyword in keywords):
             reframe = candidates[beat_order % len(candidates)]
             break
     else:
         for keywords, candidates in _TEXT_PROP_MATERIAL_REFRAMES:
-            if any(re.search(r"\b" + re.escape(keyword) + r"\b", fallback_haystack) for keyword in keywords):
+            if any(_plural_aware_keyword_pattern(keyword).search(fallback_haystack) for keyword in keywords):
                 reframe = candidates[beat_order % len(candidates)]
                 break
 
@@ -434,7 +468,7 @@ def derive_text_prop_prompt(beat: dict) -> str:
     # text-bearing noun this reframe exists to remove. Fall back to slicing
     # right after the style-marker match itself whenever the chunk-level
     # anchor still contains the matched keyword.
-    if matched_keyword and re.search(r"\b" + re.escape(matched_keyword) + r"\b", style_anchor.lower()):
+    if matched_keyword and _plural_aware_keyword_pattern(matched_keyword).search(style_anchor.lower()):
         style_match = _STYLE_MARKER_RE.search(original_prompt)
         style_anchor = original_prompt[:style_match.end()].strip(" ,") if style_match else ""
     lighting_match = _MATERIAL_CONTEXT_LIGHTING_RE.search(original_prompt)

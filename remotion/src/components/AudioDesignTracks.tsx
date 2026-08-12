@@ -36,6 +36,76 @@ export const duckingGainAtFrame = (frame: number, fps: number, mix?: AudioMixDat
   return gain;
 };
 
+// Live-canary fix (content 3ff882b4): every SFX cue in a real run played at a
+// flat, un-ducked volume regardless of whether narration was actively
+// speaking at that instant — cross-checking that run's cue timestamps against
+// its own speech ranges showed essentially every cue overlapped active
+// narration, where a short (~1s) discrete sound gets psychoacoustically
+// masked by continuous speech on top of an already-quieter SFX loudness
+// target. Narration itself is never touched (CLAUDE.md §7.9: "sound effects
+// play under narration, never over it" — ducking narration down would
+// invert that), so the only safe lever is giving the SFX cue a moment of
+// extra clearance against the OTHER background beds (music/ambience) —
+// applied only to those two, on top of (never replacing) the existing
+// narration-driven duckingGainAtFrame.
+const _SFX_BED_DUCK_MULTIPLIER = 0.45;
+const _SFX_BED_DUCK_ATTACK_MS = 80;
+const _SFX_BED_DUCK_RELEASE_MS = 200;
+
+export const sfxBedDuckGainAtFrame = (
+  frame: number, fps: number, sfxCues?: SfxCueData[],
+): number => {
+  if (!sfxCues || sfxCues.length === 0) return 1;
+  const timeMs = (frame / fps) * 1000;
+  let gain = 1;
+  for (const cue of sfxCues) {
+    const start = cue.start_ms;
+    const end = cue.start_ms + cue.duration_ms;
+    if (timeMs >= start && timeMs <= end) {
+      gain = Math.min(gain, _SFX_BED_DUCK_MULTIPLIER);
+    } else if (timeMs < start && timeMs >= start - _SFX_BED_DUCK_ATTACK_MS) {
+      const progress = (timeMs - (start - _SFX_BED_DUCK_ATTACK_MS)) / _SFX_BED_DUCK_ATTACK_MS;
+      gain = Math.min(gain, 1 + (_SFX_BED_DUCK_MULTIPLIER - 1) * progress);
+    } else if (timeMs > end && timeMs <= end + _SFX_BED_DUCK_RELEASE_MS) {
+      const progress = (timeMs - end) / _SFX_BED_DUCK_RELEASE_MS;
+      gain = Math.min(gain, _SFX_BED_DUCK_MULTIPLIER + (1 - _SFX_BED_DUCK_MULTIPLIER) * progress);
+    }
+  }
+  return gain;
+};
+
+// Live-canary fix (content 3ff882b4): a looped ambience bed
+// (AmbienceData.loop=true, roadmap §6 Decision 9's Remotion-native
+// <Audio loop>) restarts the SAME ~30s clip from frame 0 with a hard cut —
+// no crossfade at the wrap point. A real 87s Short looped its ambience clip
+// ~2.9 times with two audible seams; if the generated clip has any natural
+// edge amplitude taper (common for an isolated foreground-free ambience
+// sample), each wrap reads as a periodic level dip/jump — one contributor to
+// "the perceived bed changes noticeably across the video." True crossfaded
+// retiling would need re-mounting multiple <Audio> elements per loop cycle
+// with the source clip's own length as a hard ceiling (Remotion has no
+// native crossfading-loop primitive); instead this masks every wrap point
+// with a short, symmetric volume dip centered exactly on the seam — the same
+// "duck the seam" trick loop-sample libraries commonly use — which is safe
+// (uses only the already-known clip length), simple, and turns a hard,
+// audible cut into a brief, deliberate-sounding dip.
+const _LOOP_SEAM_MASK_MS = 260;
+const _LOOP_SEAM_MASK_MIN_GAIN = 0.4;
+
+export const loopSeamMaskGainAtFrame = (
+  frame: number, fps: number, loopDurationMs?: number,
+): number => {
+  if (!loopDurationMs || loopDurationMs <= 0) return 1;
+  const loopFrames = (loopDurationMs / 1000) * fps;
+  if (loopFrames <= 1) return 1;
+  const seamFrames = Math.max(1, (_LOOP_SEAM_MASK_MS / 1000) * fps);
+  const posInLoop = ((frame % loopFrames) + loopFrames) % loopFrames;
+  const distanceToSeam = Math.min(posInLoop, loopFrames - posInLoop);
+  if (distanceToSeam >= seamFrames) return 1;
+  const progress = distanceToSeam / seamFrames; // 0 at the seam itself, 1 at the window edge
+  return _LOOP_SEAM_MASK_MIN_GAIN + (1 - _LOOP_SEAM_MASK_MIN_GAIN) * progress;
+};
+
 export const AudioDesignTracks: React.FC<Props> = ({ music, ambience, sfxCues, audioMix }) => {
   const { fps } = useVideoConfig();
   const ambienceTracks = ambience ? (Array.isArray(ambience) ? ambience : [ambience]) : [];
@@ -43,7 +113,12 @@ export const AudioDesignTracks: React.FC<Props> = ({ music, ambience, sfxCues, a
   return (
     <>
       {music && music.src && (
-        <Audio src={staticFile(music.src)} volume={(frame) => music.volume * duckingGainAtFrame(frame, fps, audioMix)} />
+        <Audio
+          src={staticFile(music.src)}
+          volume={(frame) => music.volume
+            * duckingGainAtFrame(frame, fps, audioMix)
+            * sfxBedDuckGainAtFrame(frame, fps, sfxCues)}
+        />
       )}
 
       {ambienceTracks.map((track, idx) => {
@@ -67,8 +142,14 @@ export const AudioDesignTracks: React.FC<Props> = ({ music, ambience, sfxCues, a
                 if (fadeOut > 0 && durationInFrames != null && frame > durationInFrames - fadeOut) {
                   fadeGain = Math.min(fadeGain, (durationInFrames - frame) / fadeOut);
                 }
+                // loopSeamMaskGainAtFrame uses the LOCAL frame (relative to
+                // this Sequence's own mount, where the looped <Audio>'s own
+                // playback position resets to 0) — every other gain factor
+                // here uses absolute composition time.
                 return track.volume * Math.max(0, fadeGain)
-                  * duckingGainAtFrame(sequenceFrom + frame, fps, audioMix);
+                  * duckingGainAtFrame(sequenceFrom + frame, fps, audioMix)
+                  * sfxBedDuckGainAtFrame(sequenceFrom + frame, fps, sfxCues)
+                  * (track.loop ? loopSeamMaskGainAtFrame(frame, fps, track.duration_ms) : 1);
               }}
               loop={track.loop}
             />

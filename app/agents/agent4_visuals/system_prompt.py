@@ -11,7 +11,25 @@ from app.services.claude_client import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "5.7"  # v5.7: TikTok short-native pacing pass (operator request) — the
+PROMPT_VERSION = "5.9"  # v5.9: live-canary fix (content 8087411a) — new hard rule: a single
+                        #        reveal/climax clause must never be split across two beats'
+                        #        hints, so the climactic action itself can never land on a
+                        #        beat that fails Whisper anchoring and falls back to
+                        #        interpolated timing/a generic reaction image. Paired with a
+                        #        deterministic Python-side backstop for the Short hook window
+                        #        specifically — see storyboard.py's
+                        #        _split_bundled_hook_beats()/_apply_visual_hold_cap()'s
+                        #        hook-window forcing override.
+                        # v5.8: live-canary fix (content 3ff882b4) — the "consecutive beats
+                        #        must never share a hint pair" rule now explicitly also
+                        #        covers NON-adjacent duplicate hints (a real run reused one
+                        #        5-word hint across two beats ten positions apart, breaking
+                        #        timing for a third of one Short), plus a new rule against
+                        #        over-segmenting a fast, short-clause passage beyond what it
+                        #        can supply distinct hints for. Backed by a deterministic
+                        #        Python-side safety net regardless of prompt compliance —
+                        #        see storyboard.py's _blank_non_adjacent_duplicate_hints().
+                        # v5.7: TikTok short-native pacing pass (operator request) — the
                         #        "== Pacing ==" section now states short-form-specific
                         #        density (2-3 beats/~0.8-1.5s each in the first ~3s hook
                         #        window, ~1.5-2.5s/beat after it, 3s hold ceiling instead
@@ -733,10 +751,36 @@ Bad examples (forbidden):
 - Consecutive beats must NEVER use the same start_hint/end_hint pair. A montage
   over one sentence or one narration span must be expressed as ONE beat using
   the strongest image for that span, not several beats sharing its anchors.
+  This also applies when the beats are NOT consecutive: a real production run
+  used the identical 5-word start_hint for two different beats several
+  positions apart, both anchored to a narration phrase that occurs only ONCE
+  in the audio — only one of those beats could ever be matched to it, and the
+  other one's timing broke, along with several beats around it. Every beat in
+  the storyboard must have a start_hint that is not a duplicate of any other
+  beat's start_hint (same rule for end_hint), no matter how far apart they are.
+- Do not create more beats for a fast, short-clause passage than the passage
+  can supply distinct 6-10 word hints for. If several short sentences or
+  clauses arrive in quick succession (each only a few words of narration),
+  prefer fewer, slightly longer beats — each with its own clearly distinct
+  slice of the narration — over many overlapping micro-beats that all have to
+  reach into a neighboring beat's words to fill out a hint. A beat that cannot
+  be given a hint genuinely unique to its own span is a sign the passage is
+  over-segmented, not that the hint rule should be bent.
 - When a beat's narration span contains a sensory reveal — what is newly seen,
   heard, felt, smelled, or otherwise discovered — visual_intent and flux_prompt
   must depict that reveal in THIS beat. Do not show an earlier callback instead
   or delay the reveal image into the following narration phrase.
+- A single reveal/climax clause (the vat explodes, the door bursts open, the
+  face turns toward the camera) must be fully contained within ONE beat's
+  start_hint-to-end_hint span. Never place a beat boundary in the middle of
+  the climactic action itself — a real production run split "the vat
+  explodes completely" so the trigger word landed on one beat while the
+  explosion's own image was pushed onto the next, and that next beat's hint
+  could not be matched to real narration, so the explosion was never shown at
+  its real timing. If the sentence continues into a reaction or aftermath
+  ("...and everyone screams"), that continuation may become its own following
+  beat — but the seam must fall AFTER the climax's own words, never inside
+  them.
 - start_hint and end_hint must be copied EXACTLY from the segment text, in
   order, EXCEPT: omit any literal quotation mark character (") that appears
   in the segment text — copy the surrounding words exactly, just drop the

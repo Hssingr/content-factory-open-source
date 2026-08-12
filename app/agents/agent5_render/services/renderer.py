@@ -314,6 +314,7 @@ def render_main_video(
             raise  # re-raise after diagnostics so caller logs REMOTION_FAILED
 
     logger.info("Main video rendered: %s (%.1fs)", output_path, render_time)
+    _apply_final_audio_master(output_path, content_id=content_id, language=language)
     return {
         "file_path":           str(output_path),
         "duration_seconds":    duration_ms / 1000,
@@ -372,6 +373,7 @@ def render_short(
         )
 
     logger.info("Short %d rendered: %s (%.1fs)", short_index, output_path, render_time)
+    _apply_final_audio_master(output_path, content_id=content_id, language=language)
     return {
         "file_path":           str(output_path),
         "duration_seconds":    duration_ms / 1000,
@@ -678,6 +680,8 @@ def render_main_video_chunked(
     # inspection.
     shutil.rmtree(chunk_dir, ignore_errors=True)
 
+    _apply_final_audio_master(output_path, content_id=content_id, language=language)
+
     total_time = time.monotonic() - t0
     logger.debug(
         "Chunked render complete: language=%s chunks=%d total_time=%.1fs",
@@ -796,6 +800,80 @@ def _concatenate_chunks(chunk_paths: list[str], output_path: str) -> None:
         if list_file:
             try:
                 os.unlink(list_file)
+            except OSError:
+                pass
+
+
+# Live-canary fix (content 3ff882b4): every per-asset loudness pass in this
+# pipeline — narration (tts.py's _normalize_loudness, I=-15.0:TP=-1.0),
+# music/ambience/SFX (Agent 4's ElevenLabs audio-design client, I=-15/-18:TP=-2.0) — runs on
+# that ONE asset alone, before Remotion ever mixes it with the others. No
+# stage re-measures the FINAL, fully mixed render. Measuring a real rendered
+# Short directly (ffmpeg loudnorm analysis) showed true peak at -0.64 dBTP —
+# already past the -1.0 dBTP ceiling every individual asset was normalized
+# to — because narration + music + ambience + SFX summing at the same
+# instant (SFX cues overlap active narration on almost every cue, see
+# AudioDesignTracks.tsx) can exceed any single layer's own ceiling even
+# though each layer was compliant in isolation. This is a genuinely missing
+# pipeline stage, not a tuning tweak: a master pass on the actual rendered
+# output, using the exact same target this pipeline already commits to for
+# narration (I=-15.0 LUFS, TP=-1.0 dBTP), single-pass ("dynamic" loudnorm
+# mode) for the same simplicity-over-precision reason tts.py's own docstring
+# already accepts for narration.
+_FINAL_MASTER_TARGET_I = -15.0
+_FINAL_MASTER_TARGET_TP = -1.0
+_FINAL_MASTER_LRA = 11.0
+
+
+def _apply_final_audio_master(output_path: Path, *, content_id: str, language: str) -> None:
+    """Re-master the rendered MP4's mixed audio to the pipeline's own -15
+    LUFS / -1.0 dBTP target, leaving the video stream byte-identical
+    (``-c:v copy`` — no re-encode, so this is cheap and never touches picture
+    quality). Failure here is never fatal to the render: the file that
+    Remotion already produced is left exactly as-is and the render is still
+    considered successful — matching this codebase's "a post-processing
+    repair pass degrades gracefully, it never blocks a render that already
+    succeeded" convention (see media repair, CLAUDE.md §11.4).
+    """
+    tmp_path = output_path.with_name(f".{output_path.name}.mastering.mp4")
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", str(output_path),
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "copy",
+        "-af", (
+            f"loudnorm=I={_FINAL_MASTER_TARGET_I}:"
+            f"TP={_FINAL_MASTER_TARGET_TP}:LRA={_FINAL_MASTER_LRA}"
+        ),
+        "-c:a", "aac", "-b:a", "320k",
+        str(tmp_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
+            logger.warning(
+                "AUDIO_FINAL_MASTER_FAILED content_id=%s language=%s path=%s "
+                "exit=%s stderr=%s",
+                content_id, language, output_path, result.returncode,
+                (result.stderr or "")[-300:],
+            )
+            return
+        os.replace(str(tmp_path), str(output_path))
+        logger.info(
+            "AUDIO_FINAL_MASTER_APPLIED content_id=%s language=%s path=%s "
+            "target_i=%.1fLUFS target_tp=%.1fdBTP",
+            content_id, language, output_path,
+            _FINAL_MASTER_TARGET_I, _FINAL_MASTER_TARGET_TP,
+        )
+    except Exception as exc:
+        logger.warning(
+            "AUDIO_FINAL_MASTER_FAILED content_id=%s language=%s path=%s error=%s",
+            content_id, language, output_path, exc,
+        )
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
             except OSError:
                 pass
 

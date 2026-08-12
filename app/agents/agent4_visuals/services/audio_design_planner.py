@@ -26,6 +26,7 @@ completely unchanged unless both `settings.audio_design_enabled` and
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 
 from app.config import settings
@@ -79,20 +80,32 @@ _DEFAULT_SFX_VOLUME = 0.8
 _DEFAULT_AMBIENCE_VOLUME = 0.5
 _DEFAULT_MUSIC_VOLUME = 0.35
 
-# Existing storyboard environment enum -> restrained, loop-friendly room-tone
-# prompt.  Prompts explicitly exclude foreground events so Phase 5 SFX and
-# Phase 6 ambience do not compete for the same sonic role.
+# Storyboard environment enum -> restrained, loop-friendly room-tone prompt.
+# Prompts explicitly exclude foreground events so Phase 5 SFX and Phase 6
+# ambience do not compete for the same sonic role.
+#
+# Keys must match `_VALID_ENVIRONMENTS` in
+# `app.agents.agent4_visuals.subagents.storyboard` (and the `environment`
+# enum in the storyboard schema) exactly — this dict has no second source of
+# truth to stay in sync with. A live-canary review (2026-08-10) found this
+# table had drifted from that enum: it used "domestic_interior" where the
+# real beat field is "indoor_domestic" (a commonly-dominant environment, so
+# every one of its ambience beats silently fell through to the generic
+# "other" prompt instead of a room tone), was entirely missing
+# "corridor_interior"/"abstract_dark"/"open_landscape", and carried three
+# dead keys ("outdoor_rural"/"medical"/"school") that no beat can ever
+# produce. Fixed to the real 12-value enum.
 _AMBIENCE_PROMPTS: dict[str, str] = {
     "underwater": "subtle underwater ambience, muted currents and distant bubbles, no music, no foreground events",
     "indoor_office": "quiet office room tone, soft ventilation and distant activity, no voices, no music",
+    "indoor_domestic": "quiet residential room tone, subtle house creaks and distant air movement, no voices, no music",
     "forest_nature": "subtle forest ambience, light wind through leaves and distant birds, no music",
     "urban_street": "distant city street ambience, restrained traffic wash and footsteps, no horns, no music",
+    "corridor_interior": "quiet interior hallway ambience, faint room tone and distant muffled activity, no voices, no music",
+    "abstract_dark": "subtle low ambient drone, minimal texture, no voices, no music, no foreground events",
+    "open_landscape": "open outdoor ambience, gentle wind and distant natural room tone, no music",
     "laboratory": "quiet laboratory ambience, soft ventilation and low equipment hum, no alarms, no music",
-    "domestic_interior": "quiet residential room tone, subtle house creaks and distant air movement, no voices, no music",
     "industrial": "restrained industrial ambience, low machinery rumble and ventilation, no alarms, no music",
-    "outdoor_rural": "open rural ambience, gentle wind and distant natural sounds, no music",
-    "medical": "quiet clinical room tone, soft ventilation and distant equipment hum, no alarms, no music",
-    "school": "quiet school interior ambience, distant muffled activity and room tone, no voices, no music",
     "vehicle": "steady vehicle interior ambience, low engine and road noise, no horns, no music",
     "other": "subtle neutral atmospheric room tone, no voices, no music, no foreground events",
 }
@@ -291,25 +304,148 @@ def plan_sfx_prompt(motif: str, beat_intensity: str) -> str:
     return tier.get(beat_intensity or "medium", "")
 
 
+_INTENSITY_RANK: dict[str, int] = {"high": 2, "medium": 1, "low": 0}
+
+# Live-canary fix (content 254c2605-c5e6-494f-b15e-9d8e52b1558e): a real
+# production Short tagged a beat depicting a row of period gravestones — the
+# story's memorial/aftermath beat, narrated over "Twenty-one people died
+# because nobody listened" — as beat_intensity="high" (a legitimate read of
+# its emotional/narrative stakes) with motif="object". v1's table has no
+# concept of "high" meaning anything other than "loud/kinetic physical
+# event," so it fired the object/high template verbatim: "a heavy object
+# dropping and clattering onto a hard floor" under a solemn graveside shot —
+# the exact "generic impact accent" complaint this planner exists to avoid.
+# `beat_intensity` measures narrative weight, not physical loudness, and the
+# two diverge exactly at a quiet-but-significant beat like this one.
+#
+# Deterministic keyword suppression, same word-boundary keyword-matching
+# convention already used elsewhere in this codebase for a real, accepted
+# false-positive/negative tradeoff in exchange for staying AI-call-free
+# (`_IMAGE_STYLE_NEGATIVE_CONSTRAINTS` in system_prompt.py,
+# `detect_niche_tone_contradiction()` in niche_tone_check.py) — no v2
+# AI-driven planner, per this module's own Decision 13 rule above.
+_SOMBER_CONTENT_KEYWORDS = (
+    "grave", "graves", "gravestone", "gravestones", "cemetery", "cemeteries",
+    "tombstone", "tombstones", "headstone", "headstones", "funeral", "funerals",
+    "memorial", "memorials", "mourning", "mourner", "mourners", "coffin",
+    "coffins", "casket", "caskets", "burial", "grieving", "eulogy",
+)
+_SOMBER_KEYWORD_RE = re.compile(
+    r"\b(" + "|".join(re.escape(word) for word in _SOMBER_CONTENT_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_somber_beat_content(beat: dict) -> bool:
+    """Pure keyword check against a beat's own visual_intent/flux_prompt —
+    no AI call, no network. See the module comment above
+    `_SOMBER_CONTENT_KEYWORDS` for the real defect this guards against.
+    """
+    text = f"{beat.get('visual_intent', '')} {beat.get('flux_prompt', '')}"
+    return bool(_SOMBER_KEYWORD_RE.search(text))
+
+
+def _apply_sfx_cue_spacing(
+    beats: list[dict], *, min_spacing_ms: int | None = None,
+) -> list[dict]:
+    """Drop a planned SFX cue that fires too close to the last KEPT cue.
+
+    v1's motif -> intensity lookup fires independently per beat with no
+    awareness of what any other beat just planned — on a story whose
+    storyboard naturally produces many beats of the same qualifying motif
+    (e.g. "object" beats in a hoarding story), this let cues cluster only a
+    few seconds apart, reading as a repetitive, disconnected "clunk-clunk-
+    clunk" rather than deliberate sound design (live-canary fix, content
+    3ff882b4: 3 near-identical cues inside a single 6-second window).
+
+    Greedy forward scan over already-timestamp-mapped beats (``audio_start_ms``
+    must already be real, not a hint): the window re-baselines only on a KEPT
+    cue, so a run of colliding candidates is thinned to one per
+    ``min_spacing_ms`` window rather than comparing every candidate back to
+    the very first one in the run. When two cues collide, the LOWER
+    ``beat_intensity`` one is dropped (earlier wins on a tie) — a deterministic,
+    no-AI-call selection, consistent with the rest of this v1 planner.
+
+    Pure function: returns new beat dicts, never mutates the input.
+    """
+    spacing_ms = int(
+        min_spacing_ms if min_spacing_ms is not None
+        else settings.audio_design_min_sfx_spacing_ms
+    )
+    if spacing_ms <= 0:
+        return list(beats)
+
+    result = [dict(beat) for beat in beats]
+    last_kept_idx: int | None = None
+    last_kept_ms = 0.0
+    for idx, beat in enumerate(result):
+        if not beat.get("sfx_prompt"):
+            continue
+        start_ms = float(beat.get("audio_start_ms", 0) or 0)
+        if last_kept_idx is None or (start_ms - last_kept_ms) >= spacing_ms:
+            last_kept_idx, last_kept_ms = idx, start_ms
+            continue
+
+        # Collides with the last kept cue — drop whichever has the lower
+        # beat_intensity; the earlier one wins a tie.
+        this_rank = _INTENSITY_RANK.get(str(beat.get("beat_intensity") or "medium"), 1)
+        kept_rank = _INTENSITY_RANK.get(
+            str(result[last_kept_idx].get("beat_intensity") or "medium"), 1,
+        )
+        if this_rank > kept_rank:
+            logger.info(
+                "AUDIO_DESIGN_SFX_CUE_SKIPPED_SPACING beat_order=%s reason=lower_intensity "
+                "replaced_by_beat_order=%s gap_ms=%.0f spacing_ms=%d",
+                result[last_kept_idx].get("beat_order", last_kept_idx),
+                beat.get("beat_order", idx), start_ms - last_kept_ms, spacing_ms,
+            )
+            result[last_kept_idx]["sfx_prompt"] = ""
+            last_kept_idx, last_kept_ms = idx, start_ms
+        else:
+            logger.info(
+                "AUDIO_DESIGN_SFX_CUE_SKIPPED_SPACING beat_order=%s reason=too_close "
+                "kept_beat_order=%s gap_ms=%.0f spacing_ms=%d",
+                beat.get("beat_order", idx),
+                result[last_kept_idx].get("beat_order", last_kept_idx),
+                start_ms - last_kept_ms, spacing_ms,
+            )
+            beat["sfx_prompt"] = ""
+    return result
+
+
 def plan_sfx_cues_for_beats(beats: list[dict]) -> list[dict]:
-    """Plan (never generate) an SFX cue for every qualifying beat.
+    """Plan (never generate) an SFX cue for every qualifying beat, then
+    thin the result so no two cues fire closer together than
+    ``settings.audio_design_min_sfx_spacing_ms`` (see
+    ``_apply_sfx_cue_spacing()``).
 
     Returns new beat dicts (the input list/dicts are never mutated) with
     ``sfx_prompt``/``sfx_local_path``/``sfx_duration_ms`` keys added.
     ``sfx_local_path`` is left pending (``""``) for every beat —
     `resolve_sfx_cues_for_beats()` below is what actually calls the
-    ElevenLabs client via the Phase 3 cache.
+    ElevenLabs client via the Phase 3 cache. Spacing is applied BEFORE
+    resolution so a cue dropped for spacing never costs a paid generation
+    call in the first place.
     """
     planned: list[dict] = []
     for beat in beats:
         new_beat = dict(beat)
-        new_beat["sfx_prompt"] = plan_sfx_prompt(
-            new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
-        )
+        if _is_somber_beat_content(new_beat):
+            new_beat["sfx_prompt"] = ""
+            logger.info(
+                "AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT beat_order=%s motif=%s "
+                "intensity=%s",
+                new_beat.get("section_order", new_beat.get("beat_order")),
+                new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+            )
+        else:
+            new_beat["sfx_prompt"] = plan_sfx_prompt(
+                new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+            )
         new_beat.setdefault("sfx_local_path", "")
         new_beat.setdefault("sfx_duration_ms", 0)
         planned.append(new_beat)
-    return planned
+    return _apply_sfx_cue_spacing(planned)
 
 
 def resolve_sfx_cues_for_beats(beats: list[dict], content_id: uuid.UUID) -> list[dict]:

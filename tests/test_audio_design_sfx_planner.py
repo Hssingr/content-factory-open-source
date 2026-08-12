@@ -36,6 +36,7 @@ from app.config import settings
 from app.models import VideoSection
 from app.agents.agent4_visuals.services import audio_design_planner as planner
 from app.agents.agent4_visuals.services.audio_design_planner import (
+    _is_somber_beat_content,
     extract_resolved_sfx_cues,
     generate_sfx_cues_for_language_beats,
     plan_sfx_cues_for_beats,
@@ -131,6 +132,61 @@ class PlanSfxCuesForBeatsTest(unittest.TestCase):
         self.assertEqual([b["section_order"] for b in planned], [0, 1, 2])
 
 
+class SomberBeatContentSuppressionTest(unittest.TestCase):
+    """Live-canary fix (content 254c2605-c5e6-494f-b15e-9d8e52b1558e): a
+    beat_intensity="high" gravestone/memorial beat was firing the object/high
+    "heavy object dropping and clattering" cue verbatim."""
+
+    def test_gravestone_beat_detected_as_somber(self):
+        beat = _beat(
+            0, motif="object", beat_intensity="high",
+            visual_intent="A row of period gravestones in a North End cemetery, "
+                           "worn and modest, stands as the aftermath.",
+        )
+        self.assertTrue(_is_somber_beat_content(beat))
+
+    def test_ordinary_object_beat_not_flagged_somber(self):
+        beat = _beat(
+            0, motif="object", beat_intensity="high",
+            visual_intent="The first violent rupture: the tank's steel skin "
+                           "begins to split, a sudden shock moment.",
+        )
+        self.assertFalse(_is_somber_beat_content(beat))
+
+    def test_keyword_checked_case_insensitively_and_with_word_boundaries(self):
+        self.assertTrue(_is_somber_beat_content(_beat(0, visual_intent="A single GRAVESTONE stands alone.")))
+        # "engraved" contains "grave" as a substring but is not the word "grave".
+        self.assertFalse(_is_somber_beat_content(_beat(0, visual_intent="An engraved silver ring.")))
+
+    def test_checks_flux_prompt_too(self):
+        beat = _beat(0, visual_intent="aftermath", flux_prompt="a solemn funeral procession in the rain")
+        self.assertTrue(_is_somber_beat_content(beat))
+
+    def test_plan_sfx_cues_suppresses_cue_for_somber_beat(self):
+        beats = [_beat(
+            0, motif="object", beat_intensity="high",
+            visual_intent="A row of period gravestones in a North End cemetery.",
+        )]
+        planned = plan_sfx_cues_for_beats(beats)
+        self.assertEqual(planned[0]["sfx_prompt"], "")
+
+    def test_plan_sfx_cues_unaffected_for_non_somber_object_beat(self):
+        beats = [_beat(
+            0, motif="object", beat_intensity="high",
+            visual_intent="The tank's steel skin begins to split violently.",
+        )]
+        planned = plan_sfx_cues_for_beats(beats)
+        self.assertEqual(planned[0]["sfx_prompt"], "a heavy object dropping and clattering onto a hard floor")
+
+    def test_suppression_logged(self):
+        beats = [_beat(0, motif="object", beat_intensity="high", visual_intent="a quiet memorial")]
+        with self.assertLogs(
+            "app.agents.agent4_visuals.services.audio_design_planner", level="INFO"
+        ) as logs:
+            plan_sfx_cues_for_beats(beats)
+        self.assertTrue(any("AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT" in m for m in logs.output))
+
+
 # ── Generation (resolve) tests — only the paid boundary is mocked ───────
 
 class ResolveSfxCuesForBeatsTest(unittest.TestCase):
@@ -168,9 +224,14 @@ class ResolveSfxCuesForBeatsTest(unittest.TestCase):
         self.assertEqual(result[0]["sfx_duration_ms"], 0)
 
     def test_one_cue_failing_does_not_block_a_sibling_cue(self):
+        # audio_start_ms spaced well beyond audio_design_min_sfx_spacing_ms
+        # so the cue-spacing pass (see test_audio_design_sfx_cue_spacing.py)
+        # doesn't itself drop beat 1's cue before resolution even runs —
+        # this test is specifically about resolution-failure isolation, a
+        # separate concern from spacing.
         beats = plan_sfx_cues_for_beats([
-            _beat(0, motif="doorway", beat_intensity="high"),
-            _beat(1, motif="clock", beat_intensity="medium"),
+            _beat(0, motif="doorway", beat_intensity="high", audio_start_ms=0, audio_end_ms=3000),
+            _beat(1, motif="clock", beat_intensity="medium", audio_start_ms=30_000, audio_end_ms=33_000),
         ])
 
         def side_effect(text, content_id, **kwargs):

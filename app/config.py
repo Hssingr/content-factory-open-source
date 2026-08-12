@@ -247,6 +247,21 @@ class Settings(BaseSettings):
     # already-rare event, not a blanket pause generator.
     short_audio_max_reveal_pause_insertions: int = 2
 
+    # Audio-design mix stability (live-canary follow-up, content 8087411a,
+    # roadmap code_report/audio_image_alignment_and_mix_stability_roadmap.md
+    # Fix 5): the Remotion-native ducking envelope
+    # (remotion_builder._build_audio_mix_props) merges two nearby narration
+    # speech-ranges into one continuous "speaking" period only when the gap
+    # between them is <= this many ms; a gap larger than it triggers a full
+    # duck release/re-engage cycle. The long-form default (120ms, hardcoded
+    # in the function, unchanged) is well under this pipeline's own
+    # 350-500ms short-form interior-silence caps above — every ordinary
+    # inter-phrase pause in a Short was triggering a release/re-engage
+    # cycle, which independent measurement traced to perceived "background
+    # music instability." Short props building passes this value explicitly;
+    # main (long-form) props building keeps the function's 120ms default.
+    short_audio_duck_merge_gap_ms: int = 600
+
     # TikTok narration speed multiplier — applied only to TTS models whose
     # provider API actually accepts numeric speed control: ElevenLabs
     # eleven_multilingual_v2 / eleven_flash_v2_5 (VoiceSettings.speed).
@@ -301,6 +316,16 @@ class Settings(BaseSettings):
     short_audio_design_sfx_volume: float = 0.9
     short_audio_design_ambience_volume: float = 0.35
     short_audio_design_music_volume: float = 0.30
+
+    # Live-canary fix (content 3ff882b4): the v1 deterministic SFX planner
+    # fires a cue on every qualifying beat regardless of how close the
+    # previous cue was — a real 87s Short with 9 "object"-motif beats (common
+    # in a hoarding/object-heavy story) fired 11 near-identical "clunk"
+    # sounds, including three within 6 seconds of each other. This is a
+    # minimum real-time gap enforced across ALL motifs after planning, before
+    # generation — the closest-together cue in a colliding pair is dropped
+    # (lower beat_intensity loses; earlier wins on a tie), never both.
+    audio_design_min_sfx_spacing_ms: int = 6000
 
 
 settings = Settings()

@@ -63,6 +63,7 @@ from app.agents.agent4_visuals.services.flux_generator import (
 from app.agents.agent4_visuals.subagents.storyboard_validator import (
     has_bright_lighting_evidence,
 )
+from app.services.script_checks import split_sentences
 from app.services.script_estimator import get_calibrated_wpm
 from app.services.story_entities import extract_recurring_proper_nouns
 from app.shared.text_normalize import normalize_for_matching as _normalize_for_matching
@@ -583,6 +584,56 @@ _TOPUP_CONTINUATION_FRAMING = (
 _TOPUP_MIN_UNCOVERED_WORDS = 8
 
 
+def _build_word_token_index(
+    text: str, language: str,
+) -> tuple[list[str], list[str], list[int]]:
+    """Shared prep step for locating a hint phrase inside raw segment text
+    (before any audio timestamp exists) — factored out of
+    ``_locate_uncovered_span`` so ``_locate_beat_span_in_text`` (hook-density
+    detection, below) can reuse the identical tokenization/matching contract
+    instead of forking a second copy.
+
+    Returns ``(words, norm_tokens, token_word_idx)``: ``words`` is
+    ``text.split()``; ``norm_tokens`` is every word's normalized token(s)
+    (digit expansion/punctuation stripping can turn one raw word into zero or
+    multiple tokens) flattened into one sequence; ``token_word_idx`` maps each
+    normalized-token index back to the raw word index it came from.
+    """
+    words = text.split()
+    norm_tokens: list[str] = []
+    token_word_idx: list[int] = []
+    for i, w in enumerate(words):
+        for tok in _normalize_for_matching(w, language):
+            norm_tokens.append(tok)
+            token_word_idx.append(i)
+    return words, norm_tokens, token_word_idx
+
+
+def _locate_hint_in_tokens(
+    hint: str,
+    from_token: int,
+    norm_tokens: list[str],
+    token_word_idx: list[int],
+    language: str,
+) -> tuple[int, int, int] | None:
+    """Forward-only word-token subsequence search — the same monotonic-cursor
+    contract the real Whisper hint matcher uses
+    (``map_storyboard_beats_to_timestamps``), but at the segment-TEXT level.
+
+    Returns ``(word_index_of_match_start, word_index_after_match,
+    token_index_after_match)``, or ``None`` if not found.
+    """
+    tokens = _normalize_for_matching(hint, language)
+    if not tokens:
+        return None
+    limit = len(norm_tokens) - len(tokens) + 1
+    for ti in range(max(from_token, 0), max(limit, 0)):
+        if all(norm_tokens[ti + j] == tokens[j] for j in range(len(tokens))):
+            end_token_idx = ti + len(tokens) - 1
+            return token_word_idx[ti], token_word_idx[end_token_idx] + 1, ti + len(tokens)
+    return None
+
+
 def _locate_uncovered_span(
     delivered_beats: list[dict], sub_text: str, language: str,
 ) -> tuple[str, int, int]:
@@ -611,34 +662,9 @@ def _locate_uncovered_span(
         ``(uncovered_text, span_start_word, span_end_word)`` — word indices
         are into ``sub_text.split()``, start inclusive / end exclusive.
     """
-    words = sub_text.split()
+    words, norm_tokens, token_word_idx = _build_word_token_index(sub_text, language)
     if not words:
         return sub_text, 0, 0
-
-    # Every raw word's normalized token(s) (digit expansion/punctuation
-    # stripping can turn one raw word into zero or multiple tokens), plus a
-    # parallel table mapping each normalized-token index back to the raw
-    # word index it came from — needed to translate a token-level match back
-    # into a word-level slice of the original text.
-    norm_tokens: list[str] = []
-    token_word_idx: list[int] = []
-    for i, w in enumerate(words):
-        for tok in _normalize_for_matching(w, language):
-            norm_tokens.append(tok)
-            token_word_idx.append(i)
-
-    def _locate(hint: str, from_token: int) -> tuple[int, int, int] | None:
-        """Forward search from from_token; returns (word_index_of_match_start,
-        word_index_after_match, token_index_after_match), or None if not found."""
-        tokens = _normalize_for_matching(hint, language)
-        if not tokens:
-            return None
-        limit = len(norm_tokens) - len(tokens) + 1
-        for ti in range(max(from_token, 0), max(limit, 0)):
-            if all(norm_tokens[ti + j] == tokens[j] for j in range(len(tokens))):
-                end_token_idx = ti + len(tokens) - 1
-                return token_word_idx[ti], token_word_idx[end_token_idx] + 1, ti + len(tokens)
-        return None
 
     # Each entry is the (start, end) word range a located beat's hint
     # matched — NOT just its end. A gap is only genuinely uncovered narration
@@ -649,7 +675,7 @@ def _locate_uncovered_span(
     token_cursor = 0
     for beat in delivered_beats:
         hint = str(beat.get("end_hint") or beat.get("start_hint") or "")
-        located = _locate(hint, token_cursor)
+        located = _locate_hint_in_tokens(hint, token_cursor, norm_tokens, token_word_idx, language)
         if located is None:
             continue
         word_start, word_end, token_cursor = located
@@ -668,6 +694,215 @@ def _locate_uncovered_span(
             best_gap_words, span_start, span_end = hi - lo, lo, hi
 
     return " ".join(words[span_start:span_end]), span_start, span_end
+
+
+# Live-canary fix (content 8087411a-73ec-42e5-9665-2c61b78da068, second real
+# run after the duplicate-hint/hold-cap fixes): a beat starting inside the
+# Short hook window whose own narration span bundles >= 2 distinct sentences
+# ("A groaning iron hoop. A worker shrugs. Then a wall of beer tears through
+# London.") holds ONE image for as long as the whole span takes to narrate —
+# 6.78s in the real incident, in a format whose whole premise is fast-cutting
+# in the first few seconds. This is not a hold-cap tuning problem: no cap
+# policy can turn one beat into the two or three images the span actually
+# needs. `_split_bundled_hook_beats()` detects this deterministically and
+# requests a scoped split, mirroring the shortfall-topup mechanism above
+# (`_locate_uncovered_span`) rather than forking a new pattern.
+_HOOK_BUNDLED_BEAT_MIN_SENTENCES = 2
+# Below this many words, a flagged span isn't worth a second Claude call —
+# mirrors _TOPUP_MIN_UNCOVERED_WORDS's own reasoning for the same shape of
+# decision.
+_HOOK_SPLIT_MIN_SPAN_WORDS = 6
+_HOOK_SPLIT_CONTINUATION_FRAMING = (
+    "This exact narration span was originally covered by a single storyboard "
+    "beat that held one image far too long for a fast-paced Short opening. "
+    "Split it into one beat per distinct action or idea in this span — do "
+    "not merge multiple actions into one beat, and do not re-describe "
+    "narration outside this span."
+)
+
+
+def _locate_beat_span_in_text(
+    beat: dict,
+    next_beat: dict | None,
+    norm_tokens: list[str],
+    token_word_idx: list[int],
+    words: list[str],
+    from_token: int,
+    language: str,
+) -> tuple[str, int, int, int] | None:
+    """Locate one beat's own narration span in already-tokenized text: from
+    its ``start_hint``'s match position to the NEXT beat's ``start_hint``
+    match (or the end of the text, for the last beat in the list).
+
+    Returns ``(span_text, span_start_word, span_end_word, next_from_token)``,
+    or ``None`` if this beat's own ``start_hint`` can't be located at all —
+    the caller treats that as "nothing to check" rather than a failure.
+    """
+    start_located = _locate_hint_in_tokens(
+        str(beat.get("start_hint") or ""), from_token, norm_tokens, token_word_idx, language,
+    )
+    if start_located is None:
+        return None
+    span_start_word, _start_end_word, next_from_token = start_located
+
+    span_end_word = len(words)
+    if next_beat is not None:
+        next_located = _locate_hint_in_tokens(
+            str(next_beat.get("start_hint") or ""), next_from_token, norm_tokens, token_word_idx, language,
+        )
+        if next_located is not None:
+            span_end_word = next_located[0]
+    span_end_word = max(span_end_word, span_start_word)
+
+    return " ".join(words[span_start_word:span_end_word]), span_start_word, span_end_word, next_from_token
+
+
+def _split_bundled_hook_beats(
+    beats: list[dict],
+    segment_text: str,
+    *,
+    channel,
+    script_format: str,
+    visual_style: str,
+    image_style: str,
+    continuity_line: str,
+    language: str,
+    segment_label: str,
+    segment_index: int,
+    segment_count: int,
+    hook_window_ms: int,
+) -> tuple[list[dict], dict]:
+    """Detect and split a beat inside the Short hook window whose own
+    narration span bundles multiple distinct sentences into one image.
+
+    A no-op (returns ``beats`` unchanged, same object) when
+    ``hook_window_ms <= 0`` — the parent long-form path never calls this
+    with a positive window, matching every other hook-specific mechanism in
+    this file (``_SHORT_VISUAL_HOOK_WINDOW_MS``/``_apply_visual_hold_cap``'s
+    own ``hook_window_ms`` contract).
+
+    Walks beats in order, tracking cumulative ``suggested_duration_sec`` from
+    the start (the same estimate the timestamp mapper's own ``expected_ms``
+    accumulator uses — real timestamps don't exist yet at this point in the
+    pipeline) until it reaches ``hook_window_ms``. For each beat still inside
+    that window, locates its own real narration span in ``segment_text``
+    and — only when that span contains >= ``_HOOK_BUNDLED_BEAT_MIN_SENTENCES``
+    sentences and >= ``_HOOK_SPLIT_MIN_SPAN_WORDS`` words — requests one
+    scoped ``generate_storyboard_batch()`` call for just that span, asking
+    for one beat per detected sentence, and splices the result in place of
+    the single bundled beat.
+
+    Every returned beat (whether untouched, or part of a split) is
+    renumbered ``beat_order`` sequentially by final list position — required
+    so a later ``_normalize_beat_order()`` call (``_merge_batches()`` re-sorts
+    every batch by its own ``beat_order`` before global renumbering) treats
+    this list's order as authoritative instead of re-sorting it by
+    Claude-returned values that restart at 0 for the split beats.
+
+    A failed or empty split call degrades to keeping the original bundled
+    beat untouched (logged, never fatal) — exactly the same "a repair
+    attempt that fails leaves the input alone" convention every other
+    best-effort pass in this module already follows.
+    """
+    stats = {
+        "checked": 0, "flagged": 0, "split": 0, "failed": 0,
+        "output_tokens": 0, "claude_calls": 0,
+    }
+    if not beats or hook_window_ms <= 0:
+        return beats, stats
+
+    words, norm_tokens, token_word_idx = _build_word_token_index(segment_text, language)
+    if not words:
+        return beats, stats
+
+    result: list[dict] = []
+    from_token = 0
+    cumulative_suggested_ms = 0.0
+    next_order = 0
+
+    def _append(beat: dict) -> None:
+        nonlocal next_order
+        result.append({**beat, "beat_order": next_order})
+        next_order += 1
+
+    for i, beat in enumerate(beats):
+        if cumulative_suggested_ms >= hook_window_ms:
+            _append(beat)
+            continue
+
+        next_beat = beats[i + 1] if i + 1 < len(beats) else None
+        located = _locate_beat_span_in_text(
+            beat, next_beat, norm_tokens, token_word_idx, words, from_token, language,
+        )
+        if located is None:
+            _append(beat)
+            continue
+        span_text, span_start, span_end, next_from_token = located
+        from_token = next_from_token
+
+        try:
+            cumulative_suggested_ms += float(beat.get("suggested_duration_sec")) * 1000.0
+        except (TypeError, ValueError):
+            cumulative_suggested_ms += 3000.0  # conservative default — keeps the window advancing
+
+        stats["checked"] += 1
+        span_words = span_end - span_start
+        sentences = [s for s in split_sentences(span_text) if s.strip()]
+        if len(sentences) < _HOOK_BUNDLED_BEAT_MIN_SENTENCES or span_words < _HOOK_SPLIT_MIN_SPAN_WORDS:
+            _append(beat)
+            continue
+
+        stats["flagged"] += 1
+        logger.warning(
+            "STORYBOARD_HOOK_BEAT_BUNDLED beat_order=%s sentences=%d span_words=%d span=%r",
+            beat.get("beat_order"), len(sentences), span_words, span_text[:160],
+        )
+        try:
+            split_storyboard, split_usage, _split_diag = generate_storyboard_batch(
+                segment_label=segment_label,
+                segment_text=span_text,
+                segment_index=segment_index,
+                segment_count=segment_count,
+                channel=channel,
+                script_format=script_format,
+                previous_segment_summary="",
+                target_beat_count=len(sentences),
+                visual_style=visual_style,
+                image_style=image_style,
+                continuity_line=continuity_line,
+                continuation_framing=_HOOK_SPLIT_CONTINUATION_FRAMING,
+            )
+        except Exception as exc:
+            stats["failed"] += 1
+            logger.warning(
+                "STORYBOARD_HOOK_BEAT_SPLIT_FAILED beat_order=%s reason=call_failed error=%s",
+                beat.get("beat_order"), exc,
+            )
+            _append(beat)
+            continue
+
+        stats["claude_calls"] += 1
+        stats["output_tokens"] += split_usage.get("output_tokens", 0)
+        split_beats = _normalize_beat_order(split_storyboard.get("beats") or [])
+        if not split_beats:
+            stats["failed"] += 1
+            logger.warning(
+                "STORYBOARD_HOOK_BEAT_SPLIT_FAILED beat_order=%s reason=no_beats_returned",
+                beat.get("beat_order"),
+            )
+            _append(beat)
+            continue
+
+        stats["split"] += 1
+        logger.info(
+            "STORYBOARD_HOOK_BEAT_SPLIT beat_order=%s sentences=%d into=%d beats output_tokens=%s",
+            beat.get("beat_order"), len(sentences), len(split_beats),
+            split_usage.get("output_tokens", 0),
+        )
+        for split_beat in split_beats:
+            _append(split_beat)
+
+    return result, stats
 
 
 def split_into_beats(
@@ -816,9 +1051,13 @@ def split_into_beats(
         # retry alone isn't sufficient. Normal-sized segments get back a single
         # (label, text, target_beat_count) tuple, so this loop is a no-op change
         # in shape for the common case.
-        for sub_label, sub_text, sub_target_beat_count in _split_segment_for_batching(
-            label, text, target_beat_count
+        for sub_call_idx, (sub_label, sub_text, sub_target_beat_count) in enumerate(
+            _split_segment_for_batching(label, text, target_beat_count)
         ):
+            # The hook only ever means "the very start of the whole video" —
+            # the first sub-call of the first segment. Every later sub-call/
+            # segment is unconditionally past it.
+            is_hook_check_point = is_short_episode and index == 1 and sub_call_idx == 0
             try:
                 storyboard, usage, diag = generate_storyboard_batch(
                     segment_label=sub_label,
@@ -969,6 +1208,30 @@ def split_into_beats(
                 segment_label=sub_label,
             )
 
+            # Bundled-hook-beat detection (live-canary fix, content
+            # 8087411a) — only ever at the very start of a Short: split a
+            # beat whose own narration span bundles multiple sentences into
+            # one held image before the hold-cap layer ever sees it. See
+            # _split_bundled_hook_beats()'s own docstring for the full
+            # rationale; this is the deterministic follow-up to the v5.8
+            # prompt-only rule, which alone wasn't reliably preventing it.
+            if is_hook_check_point:
+                beats, _hook_stats = _split_bundled_hook_beats(
+                    beats, sub_text,
+                    channel=channel,
+                    script_format=script_format,
+                    visual_style=visual_style,
+                    image_style=image_style,
+                    continuity_line=continuity_line,
+                    language=language,
+                    segment_label=sub_label,
+                    segment_index=index,
+                    segment_count=len(segments),
+                    hook_window_ms=_SHORT_VISUAL_HOOK_WINDOW_MS,
+                )
+                total_output_tokens += _hook_stats["output_tokens"]
+                total_claude_calls  += _hook_stats["claude_calls"]
+
             logger.info(
                 "Storyboard batch ok: segment=%s (%d/%d) target_beats=%d actual_beats=%d output_tokens=%d/%d",
                 sub_label, index, len(segments), sub_target_beat_count, len(beats),
@@ -991,6 +1254,7 @@ def split_into_beats(
 
     beats = _merge_batches(raw_batches)
     beats = _collapse_duplicate_hint_runs(beats, language=language)
+    beats = _blank_non_adjacent_duplicate_hints(beats, language=language)
 
     _actual_beats = len(beats)
     _estimate_error_pct = abs(_actual_beats - estimated_beats) / max(estimated_beats, 1) * 100
@@ -1536,6 +1800,69 @@ def _normalized_hint_pair(
     start = tuple(_normalize_phrase(str(beat.get("start_hint", "")), language))
     end = tuple(_normalize_phrase(str(beat.get("end_hint", "")), language))
     return (start, end) if start and end else None
+
+
+def _blank_non_adjacent_duplicate_hints(
+    beats: list[dict], *, language: str = "en",
+) -> list[dict]:
+    """Blank a later beat's hint when it exactly duplicates an EARLIER,
+    non-adjacent beat's hint for the same field.
+
+    Live-canary fix (content 3ff882b4-6852-4e7e-a854-c638402b8273, real run):
+    `_collapse_duplicate_hint_runs()` above only merges CONSECUTIVE beats
+    sharing an identical (start_hint, end_hint) pair — it does not catch two
+    beats several positions apart independently anchored to the SAME short
+    verbatim phrase. A real production storyboard batch used the identical
+    5-word start_hint "Police search all five boroughs" for two different
+    beats ten positions apart, and the identical start_hint "Here's what
+    nobody knows yet:" for two beats eight positions apart — in both cases
+    the real phrase occurs exactly ONCE in the narration. Only the first
+    beat can ever locate it; the second beat's identical hint search is
+    doomed before it starts, and — because it sits inside an otherwise
+    densely-packed, short-clause passage — its failure measurably degraded
+    the surrounding beats too: 11 of 33 beats (a third of that Short, one
+    contiguous ~24s run) fell back to proportional/interpolated timing
+    instead of real Whisper-anchored timing.
+
+    Checks start_hint and end_hint as independent namespaces (mirroring how
+    the mapper uses them — start_hint drives the primary forward-cursor
+    search, end_hint a bounded lookup after it) rather than as one combined
+    pair, so a start_hint collision is caught even when the two beats'
+    end_hints differ. The FIRST beat to use a given normalized phrase keeps
+    it; every later beat reusing the identical phrase has that one field
+    blanked (never both fields at once unless both independently collide).
+    A blanked hint is not a new failure mode: `map_storyboard_beats_to_timestamps()`
+    already falls straight to local proportional interpolation for a beat
+    with an empty hint — the exact same, well-tested path a low-quality or
+    unlocatable hint already takes — rather than letting a doomed duplicate
+    search run and potentially confuse the matching cursor for beats after it.
+    """
+    seen: dict[str, dict[tuple[str, ...], int]] = {"start_hint": {}, "end_hint": {}}
+    blanked = 0
+    for beat in beats:
+        for hint_key in ("start_hint", "end_hint"):
+            raw = str(beat.get(hint_key, "") or "").strip()
+            if not raw:
+                continue
+            norm = tuple(_normalize_phrase(raw, language))
+            if not norm:
+                continue
+            first_beat_order = seen[hint_key].get(norm)
+            if first_beat_order is None:
+                seen[hint_key][norm] = beat.get("beat_order")
+                continue
+            logger.warning(
+                "STORYBOARD_DUPLICATE_HINT_BLANKED beat=%s key=%s hint=%r "
+                "first_used_by_beat=%s",
+                beat.get("beat_order"), hint_key, raw[:80], first_beat_order,
+            )
+            beat[hint_key] = ""
+            blanked += 1
+    if blanked:
+        logger.warning(
+            "STORYBOARD_DUPLICATE_HINT_BLANKED_SUMMARY total_blanked=%d", blanked,
+        )
+    return beats
 
 
 def _trim_beat_count_overshoot(
@@ -2306,6 +2633,58 @@ def _resolve_boundaries(
     return boundaries
 
 
+def _beat_floor_ms(beats: list[dict] | None, idx: int) -> int:
+    intensity = "medium"
+    if beats and idx < len(beats):
+        intensity = beats[idx].get("beat_intensity") or "medium"
+    return INTENSITY_FLOOR_MS.get(intensity, _MIN_BEAT_MS_FALLBACK)
+
+
+def _reclaim_tail_overflow_backward(
+    boundaries: list[tuple[int, int]], beats: list[dict] | None, overflow_ms: int,
+) -> int:
+    """Shrink earlier beats (down to their own floor) to reclaim ``overflow_ms``
+    from the tail of the timeline, shifting every beat after the donor left by
+    the same amount so the chain stays contiguous.
+
+    Live-canary fix (content 8087411a-73ec-42e5-9665-2c61b78da068, real run):
+    the forward-only floor-correction loop above extends a too-short beat's
+    END into the NEXT beat's territory — correct for every beat except the
+    tail of the sequence, where there is no room left before ``duration_ms``.
+    When several beats near the end all need floor-correction (e.g. a
+    trailing fallback-interpolation run that gave the terminal beat almost
+    none of the remaining span), the cumulative forward extension pushes the
+    last beat's end past ``duration_ms``. The caller's final clamp-to-
+    ``duration_ms`` step then silently reverts that extension — re-collapsing
+    the terminal beat back toward zero width and shipping
+    "Section N: end <= start" downstream to Agent 5's props sanity check.
+
+    This walks backward from the beat just before the tail run, taking only
+    the slack each donor has ABOVE its own floor (never violating another
+    beat's floor to fix this one), until the overflow is fully reclaimed or
+    every beat has been exhausted. Returns the amount still unreclaimed (0
+    when fully successful) so the caller can log honestly if the timeline
+    genuinely has no slack left anywhere (an extreme, real edge case — not
+    made any worse than the pre-fix behavior, only ever improved).
+    """
+    n = len(boundaries)
+    remaining = overflow_ms
+    idx = n - 2
+    while remaining > 0 and idx >= 0:
+        start_i, end_i = boundaries[idx]
+        floor_i = _beat_floor_ms(beats, idx)
+        giveable = max(0, (end_i - start_i) - floor_i)
+        take = min(remaining, giveable)
+        if take > 0:
+            boundaries[idx] = (start_i, end_i - take)
+            for j in range(idx + 1, n):
+                s_j, e_j = boundaries[j]
+                boundaries[j] = (s_j - take, e_j - take)
+            remaining -= take
+        idx -= 1
+    return remaining
+
+
 def _cleanup_micro_beats(
     boundaries: list[tuple[int, int]],
     duration_ms: int,
@@ -2314,7 +2693,10 @@ def _cleanup_micro_beats(
     """Mutate ``boundaries`` in place so every beat meets its intensity-aware floor.
 
     Propagates end_ms forward through the list so that extending one beat does
-    not collapse the next; the last beat is always clamped to ``duration_ms``.
+    not collapse the next; a forward extension that pushes past ``duration_ms``
+    near the tail is reclaimed by shrinking earlier beats with slack
+    (`_reclaim_tail_overflow_backward()`) before the final duration clamp, so
+    the terminal beat is never silently re-collapsed toward zero width.
     Zero-width corrections are counted and logged.
 
     When ``beats`` is provided, each beat's ``beat_intensity`` determines its
@@ -2336,10 +2718,7 @@ def _cleanup_micro_beats(
         start_ms, end_ms = boundaries[i]
         start_ms = max(start_ms, 0)
 
-        intensity = "medium"
-        if beats and i < len(beats):
-            intensity = beats[i].get("beat_intensity") or "medium"
-        floor_ms = INTENSITY_FLOOR_MS.get(intensity, _MIN_BEAT_MS_FALLBACK)
+        floor_ms = _beat_floor_ms(beats, i)
 
         min_end = start_ms + floor_ms
         if end_ms < min_end:
@@ -2351,6 +2730,25 @@ def _cleanup_micro_beats(
             next_start, next_end = boundaries[i + 1]
             if next_start < end_ms:
                 boundaries[i + 1] = (end_ms, max(next_end, end_ms))
+
+    # The forward pass above can push the final beat's end past duration_ms
+    # (every beat before it needed its own floor extension). Reclaim that
+    # overflow from earlier beats with slack BEFORE clamping, so the tail
+    # of the sequence is never silently flattened back toward zero width —
+    # see _reclaim_tail_overflow_backward() docstring for the real production
+    # failure this closes.
+    if boundaries:
+        overflow = boundaries[-1][1] - duration_ms
+        if overflow > 0:
+            unreclaimed = _reclaim_tail_overflow_backward(boundaries, beats, overflow)
+            if unreclaimed > 0:
+                logger.warning(
+                    "MICRO_MERGE_TAIL_OVERFLOW_UNRECLAIMED overflow_ms=%d "
+                    "unreclaimed_ms=%d beats=%d duration_ms=%d — every beat is "
+                    "already at its own intensity floor; the clamp below may "
+                    "still leave the tail below floor",
+                    overflow, unreclaimed, n, duration_ms,
+                )
 
     # Clamp every span to the real audio duration. Earlier versions only
     # clamped the last beat, which let micro-merged intermediate spans extend
@@ -2617,7 +3015,49 @@ def _apply_short_visual_hold_cap(
 # shortening pushes that later beat's start forward. Prevents the cascading
 # chain-shortening bug documented in _apply_visual_hold_cap() below from ever
 # reaching or passing that beat's own fixed end.
-_HOLD_CAP_MIN_REMAINING_SPAN_MS = 500
+#
+# Raised from 500 to 1000 (live-canary review, 2026-08-10): a receiving beat
+# clamped down to the bare defensive minimum still reads as an accidental
+# flash cut, not an edit, once actually watched — real output showed
+# hold-cap chains leaving beats as short as ~200-540 ms. 1000 ms matches the
+# floor this codebase already uses elsewhere for the same "is this too
+# short to register as an intentional shot" judgment
+# (`settings.short_min_fallback_beat_hold_ms`, `INTENSITY_FLOOR_MS["high"]`).
+_HOLD_CAP_MIN_REMAINING_SPAN_MS = 1000
+
+# Live-canary fix (content 8087411a): inside the Short hook window, real-
+# anchor protection (below) still yields once a hold grows past this many
+# times the hook cap — an unbounded static hold at the very start of a Short
+# is its own defect, and _split_bundled_hook_beats() (called earlier in
+# split_into_beats()) already removes the dominant real-world cause of an
+# oversized hook beat. This is the backstop for whatever it doesn't catch.
+#
+# Raised from 2 to 5 (live-canary regression, content
+# 254c2605-c5e6-494f-b15e-9d8e52b1558e): at 2x (a 3000ms threshold against
+# the 1500ms default hook cap), this override fired on a beat whose hold was
+# entirely legitimate — a single, un-bundled hook sentence ("A wall of syrup
+# fifteen feet high swallows a Boston street in seconds") that genuinely
+# takes ~5.5s to narrate at real short-form pace. Forcing it down to 1500ms
+# cut the hook visual away mid-sentence, and forced the NEXT beat (the tank)
+# to start ~4s before its own narration even begins ("semantic
+# anticipation" — the same class of defect the round-4 fix eliminated
+# outside the hook window, now reproduced by this override INSIDE it). Worse,
+# forcing that early cascade pushed a third beat's start forward to land
+# exactly on the hook-window boundary, where it lost ALL protection (outside
+# the window, real-anchor protection is unconditional) and absorbed the
+# entire remaining real gap as an 11.48-second frozen frame — a strictly
+# worse outcome than the single oversized hook beat this override exists to
+# prevent. `_split_bundled_hook_beats()` already removes the one case this
+# override is meant to catch (multiple narrated ideas bundled into one
+# beat) before hold-cap ever runs; a lone, un-bundled sentence surviving
+# past it is not pathological, just naturally longer than the hook cap.
+# 5x (7500ms) comfortably covers a realistic single hook sentence (measured
+# short-form pace is ~176 wpm / ~2.9 words/sec — even a 20-word sentence
+# only needs ~6.9s) while still bounding a genuinely extreme, undetected
+# case. Runtime proof: tests/test_parent_visual_hold_cap.py's
+# test_hook_window_cascade_does_not_freeze_a_later_beat (real end-to-end
+# reproduction of this exact content's beat sequence).
+_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE = 5
 
 
 def _apply_visual_hold_cap(
@@ -2642,6 +3082,36 @@ def _apply_visual_hold_cap(
     timeline. When a non-terminal beat exceeds the cap, its end is shortened and
     the next existing visual beat starts earlier. The terminal beat is left alone
     when no later beat exists to take over the remaining narration span.
+
+    Live-canary fix (content 3ff882b4-6852-4e7e-a854-c638402b8273, real run):
+    forcing the NEXT beat's start earlier is only safe when that beat has no
+    real narration anchor of its own to violate. A beat whose timing came
+    from an exact/fuzzy Whisper match (``script_text_missing`` is falsy) is a
+    genuine commitment — "this image belongs at this exact point in the
+    narration." 12 of 33 beats in a real Short got capped this way, each one
+    unconditionally dragging the following beat's image in front of the
+    narration point it was actually anchored to ("semantic anticipation" —
+    the image appears before the narration reaches the idea it depicts).
+    When the next beat IS a real anchor, this function now leaves the
+    over-cap beat's hold alone for that boundary (logged
+    ``*_SKIPPED_REAL_ANCHOR``) rather than corrupting a real beat's sync — a
+    slightly longer static hold is a smaller defect than showing the wrong
+    image. Forcing the next beat earlier remains exactly as before whenever
+    that beat is itself a fallback/interpolated beat, which has no true
+    anchor to violate in the first place.
+
+    Live-canary follow-up (content 8087411a-73ec-42e5-9665-2c61b78da068,
+    second real run): the protection above is unconditional everywhere
+    EXCEPT inside the Short hook window, where an unbounded hold is its own
+    real defect (the opening of a Short is the highest-leverage moment to
+    keep the frame moving). Once a hook-window hold exceeds
+    ``_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE``x the hook cap,
+    protection yields and the cap is forced anyway (logged
+    ``*_FORCED_DESPITE_REAL_ANCHOR``). This is a backstop only —
+    ``_split_bundled_hook_beats()`` (called earlier in ``split_into_beats()``)
+    already removes the dominant real-world cause of an oversized hook beat
+    (one beat bundling several narrated ideas into a single held image), so
+    this override is expected to fire rarely.
 
     A chain of consecutive over-cap beats near the end of the sequence can
     otherwise push a later beat's forced start all the way up to (or past)
@@ -2696,6 +3166,48 @@ def _apply_visual_hold_cap(
 
         if hold_ms <= effective_cap_ms:
             continue
+
+        # Never drag a genuinely-anchored next beat's image in front of the
+        # narration point it was actually matched to — see the docstring
+        # above. A fallback/interpolated next beat has no such commitment,
+        # so the existing forced-advance behavior is unaffected.
+        #
+        # Hook-window exception (live-canary fix, content 8087411a): the
+        # real-anchor protection above is unconditional everywhere else, but
+        # inside the Short hook window an UNBOUNDED hold is its own real
+        # defect — the opening of a Short is "the highest-leverage moment to
+        # keep the frame moving" (TikTok short-native pacing pass, this
+        # file's own hook-cap rationale). `_split_bundled_hook_beats()`
+        # (called earlier in `split_into_beats()`) already removes the
+        # dominant real-world cause of an oversized hook beat (one beat
+        # bundling several narrated ideas); this is the backstop for
+        # whatever it doesn't catch — a single, genuinely one-idea sentence
+        # that just runs long. Protection still applies as long as the hold
+        # stays within `_HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE`x the
+        # hook cap; beyond that, the cap is forced anyway — a brief wrong
+        # image is judged better than an extreme, unbounded static hold in
+        # the first few seconds.
+        next_is_real_anchor = not capped[idx + 1].get("script_text_missing", True)
+        protect_real_anchor = next_is_real_anchor and (
+            not is_hook_beat
+            or hold_ms <= effective_cap_ms * _HOOK_REAL_ANCHOR_PROTECTION_MAX_HOLD_MULTIPLE
+        )
+        if protect_real_anchor:
+            logger.info(
+                "%s_SKIPPED_REAL_ANCHOR content_id=%s language=%s beat_idx=%d "
+                "hold_ms=%d cap_ms=%d reason=next_beat_has_real_narration_anchor",
+                log_prefix, content_id or "unknown", language or "unknown",
+                idx, hold_ms, effective_cap_ms,
+            )
+            continue
+        if next_is_real_anchor:
+            logger.info(
+                "%s_FORCED_DESPITE_REAL_ANCHOR content_id=%s language=%s beat_idx=%d "
+                "hold_ms=%d cap_ms=%d reason=hook_window_hold_too_extreme",
+                log_prefix, content_id or "unknown", language or "unknown",
+                idx, hold_ms, effective_cap_ms,
+            )
+
         if is_hook_beat:
             hook_capped_count += 1
 

@@ -50,8 +50,21 @@ def _build_audio_mix_props(
     *,
     timeline_start_ms: int = 0,
     duration_ms: int,
+    merge_gap_ms: int = 120,
 ) -> dict:
-    """Build merged narration speech windows for Remotion-native ducking."""
+    """Build merged narration speech windows for Remotion-native ducking.
+
+    ``merge_gap_ms`` is the max silence between two words' ranges that still
+    counts as "one continuous speaking period" — a gap wider than it ends
+    the current range and starts a new one, which the Remotion ducking
+    envelope reads as a real release/re-engage cycle (attack_ms/release_ms
+    below). The default (120ms) is long-form's original value; short-form
+    callers pass a wider value (settings.short_audio_duck_merge_gap_ms) so
+    an ordinary inter-phrase pause — up to 350-500ms by design, see
+    settings.short_audio_max_interior_silence_ms/
+    short_audio_dramatic_silence_max_ms — doesn't itself trigger a duck
+    release (live-canary follow-up, content 8087411a).
+    """
     ranges: list[dict] = []
     for word in whisper_words or []:
         raw_start = word.get("start_ms")
@@ -62,7 +75,7 @@ def _build_audio_mix_props(
         start, end = max(0, start), min(duration_ms, end)
         if end <= start:
             continue
-        if ranges and start - ranges[-1]["end_ms"] <= 120:
+        if ranges and start - ranges[-1]["end_ms"] <= merge_gap_ms:
             ranges[-1]["end_ms"] = max(ranges[-1]["end_ms"], end)
         else:
             ranges.append({"start_ms": start, "end_ms": end})
@@ -515,6 +528,7 @@ def build_short_props(
         "audio_mix": _build_audio_mix_props(
             whisper_words, timeline_start_ms=short_start,
             duration_ms=short_end - short_start,
+            merge_gap_ms=settings.short_audio_duck_merge_gap_ms,
         ),
     }
     watermark = _build_watermark_props(watermark_path, watermark_opacity)

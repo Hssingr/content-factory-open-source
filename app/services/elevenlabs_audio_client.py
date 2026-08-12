@@ -94,8 +94,36 @@ logger = logging.getLogger(__name__)
 
 _AUDIO_DESIGN_LOUDNESS_TARGETS = {"sfx": -18.0, "ambience": -15.0, "music": -15.0}
 _AUDIO_DESIGN_TRUE_PEAK_DBTP = -2.0
+# Loudness-range (dynamic range) target for the loudnorm pass. Ambience and
+# music are sustained background BEDS meant to sit steadily under narration,
+# not a full mix — 11 LU (a full-mix/broadcast-style target) let a generated
+# bed's own internal amplitude swings survive normalization untouched.
+# Reviewing real output (2026-08-10) found the Remotion ducking envelope
+# itself already correct (the phrase-merge gap comfortably exceeds every
+# real post-compression narration pause, so the duck holds flat through a
+# whole take) — the residual "gain jumping" was the bed's own uncontrolled
+# dynamics, most audible on ambience because it loops a single ~30s
+# generation, so whatever swell that one clip has repeats every cycle.
+# SFX keeps the looser target: it is a short one-shot accent, not a
+# sustained bed, so a wide LRA target has no comparable audible effect.
 _AUDIO_DESIGN_LRA_LU = 11.0
-_LOUDNESS_CACHE_VERSION = "loudnorm-v1"
+_AUDIO_DESIGN_BED_LRA_LU = 4.0
+# Live-canary follow-up (content 8087411a, 2026-08-11): loudnorm's LRA
+# parameter constrains the file's overall integrated loudness *range*, not
+# moment-to-moment peak swings within it — direct ffmpeg peak analysis of a
+# real generated music/ambience track found 7-12dB transient swings still
+# surviving LRA=4 normalization untouched, which is what a listener actually
+# perceives as "the background keeps jumping in volume." A gentle
+# compressor pass ahead of loudnorm tames those individual transients before
+# the final integrated-loudness match runs, without affecting SFX (a short
+# one-shot accent has no comparable sustained-bed dynamics problem).
+_AUDIO_DESIGN_COMPRESSOR_THRESHOLD_DB = -20.0
+_AUDIO_DESIGN_COMPRESSOR_RATIO = 3.0
+_AUDIO_DESIGN_COMPRESSOR_ATTACK_MS = 15.0
+_AUDIO_DESIGN_COMPRESSOR_RELEASE_MS = 200.0
+# Bump whenever normalization policy changes so pre-policy cache assets can
+# never bypass the current perceptual target/peak protection.
+_LOUDNESS_CACHE_VERSION = "loudnorm-v3-bed-compressor"
 
 # ── Capability table ──────────────────────────────────────────────────────
 # The two real ElevenLabs API surfaces and their documented param
@@ -363,15 +391,43 @@ def _measure_bytes_duration_ms(mp3_bytes: bytes) -> int:
         return measure_audio_duration_ms(path)
 
 
+def _build_audio_design_filter_chain(asset_type: AudioAssetType) -> str:
+    """Build the ffmpeg -af filter chain for one asset type: an optional
+    compressor pass (beds only) ahead of the final loudnorm match. Pure
+    string construction, no I/O — split out so tests can assert the exact
+    chain without running ffmpeg.
+    """
+    target = _AUDIO_DESIGN_LOUDNESS_TARGETS[asset_type]
+    lra = _AUDIO_DESIGN_BED_LRA_LU if asset_type in ("ambience", "music") else _AUDIO_DESIGN_LRA_LU
+    filters: list[str] = []
+    if asset_type in ("ambience", "music"):
+        threshold_linear = 10 ** (_AUDIO_DESIGN_COMPRESSOR_THRESHOLD_DB / 20.0)
+        filters.append(
+            "acompressor="
+            f"threshold={threshold_linear:.6f}:"
+            f"ratio={_AUDIO_DESIGN_COMPRESSOR_RATIO}:"
+            f"attack={_AUDIO_DESIGN_COMPRESSOR_ATTACK_MS}:"
+            f"release={_AUDIO_DESIGN_COMPRESSOR_RELEASE_MS}:"
+            "makeup=1"
+        )
+    filters.append(f"loudnorm=I={target}:TP={_AUDIO_DESIGN_TRUE_PEAK_DBTP}:LRA={lra}")
+    return ",".join(filters)
+
+
 def _normalize_audio_design_loudness(mp3_bytes: bytes, asset_type: AudioAssetType) -> bytes:
     """Normalize beds to -15 LUFS and foreground SFX to -18 LUFS.
 
     Beds match narration only in silent gaps; Remotion's -10 dB speech duck
-    places them near -25 LUFS whenever narration is active.
+    places them near -25 LUFS whenever narration is active. Ambience/music
+    beds additionally get a gentle compressor pass ahead of the loudnorm
+    match (see the module-level comment above
+    `_AUDIO_DESIGN_COMPRESSOR_THRESHOLD_DB`) — SFX is a short one-shot
+    accent and gets loudnorm only, unchanged.
     """
     if not mp3_bytes:
         return mp3_bytes
     target = _AUDIO_DESIGN_LOUDNESS_TARGETS[asset_type]
+    audio_filter = _build_audio_design_filter_chain(asset_type)
     with tempfile.TemporaryDirectory() as tmp:
         in_path = Path(tmp) / "in.mp3"
         out_path = Path(tmp) / "out.mp3"
@@ -379,7 +435,7 @@ def _normalize_audio_design_loudness(mp3_bytes: bytes, asset_type: AudioAssetTyp
         proc = subprocess.run(
             [
                 "ffmpeg", "-y", "-i", str(in_path),
-                "-af", f"loudnorm=I={target}:TP={_AUDIO_DESIGN_TRUE_PEAK_DBTP}:LRA={_AUDIO_DESIGN_LRA_LU}",
+                "-af", audio_filter,
                 "-c:a", "libmp3lame", "-b:a", "192k", str(out_path),
             ],
             capture_output=True,
@@ -391,8 +447,10 @@ def _normalize_audio_design_loudness(mp3_bytes: bytes, asset_type: AudioAssetTyp
             )
         normalized = out_path.read_bytes()
     logger.info(
-        "AUDIO_DESIGN_LOUDNESS_NORMALIZED asset_type=%s target_i=%.1fLUFS target_tp=%.1fdBTP input_bytes=%d output_bytes=%d",
-        asset_type, target, _AUDIO_DESIGN_TRUE_PEAK_DBTP, len(mp3_bytes), len(normalized),
+        "AUDIO_DESIGN_LOUDNESS_NORMALIZED asset_type=%s target_i=%.1fLUFS target_tp=%.1fdBTP "
+        "compressed=%s input_bytes=%d output_bytes=%d",
+        asset_type, target, _AUDIO_DESIGN_TRUE_PEAK_DBTP,
+        asset_type in ("ambience", "music"), len(mp3_bytes), len(normalized),
     )
     return normalized
 

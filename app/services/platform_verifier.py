@@ -1,9 +1,14 @@
 import logging
 
+from app.services import tiktok_client
+
 logger = logging.getLogger(__name__)
 
-# TODO: Replace each stub with a real API call once platform credentials are confirmed.
-#       Each verifier receives the decrypted credentials dict and returns True if valid.
+# TODO: Replace each remaining stub with a real API call once that platform's
+#       credential verification phase lands (see
+#       code_report/agent7_publisher_and_credential_verification_roadmap.md).
+#       Each verifier receives the decrypted credentials dict and returns
+#       True if valid. TikTok is real as of the roadmap's Phase 1.
 
 
 def _verify_youtube(credentials: dict) -> bool:
@@ -13,9 +18,7 @@ def _verify_youtube(credentials: dict) -> bool:
 
 
 def _verify_tiktok(credentials: dict) -> bool:
-    # TODO: Call TikTok /v2/user/info/ with credentials["access_token"]; check scope
-    logger.debug("TikTok credential verification stubbed — returning True")
-    return True
+    return tiktok_client.verify_credentials(credentials)
 
 
 def _verify_instagram(credentials: dict) -> bool:

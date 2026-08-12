@@ -905,6 +905,162 @@ def _split_bundled_hook_beats(
     return result, stats
 
 
+# Live-canary fix (content 464d920b-d149-4be4-921e-ee380cfd49d5): a real
+# production run showed a real-anchored beat cutting away mid-sentence, with
+# the very next beat — a fallback with no anchor of its own — starting
+# immediately, up to ~700ms before the sentence it cut away from had even
+# finished playing (independently confirmed by a fresh ChatGPT review:
+# "the orange-related visual ends... while the narration is still finishing
+# ...convinced it would restore his sight"). Root cause, confirmed by
+# reading `_resolve_boundaries()` directly rather than assuming: a beat's
+# `audio_end_ms` is never derived from its own `end_hint` match at all —
+# only `start_hint` matches ever become anchors, and a real anchor's end is
+# simply wherever the NEXT beat's (possibly interpolated) start lands. When
+# that next beat is an unmatched fallback, its start is a proportional,
+# suggested-duration-weighted guess with no awareness of whether the CURRENT
+# beat's own sentence has actually finished — so `end_hint` is not a usable
+# signal here (it plays no role in boundary computation and can be stale or
+# duplicate text). The real, load-bearing signal is: what does the Whisper
+# transcript actually say was playing right before this beat's own
+# (interpolated) end — probed via the same `_words_in_ms_span()` fallback
+# beats already use for their own `script_text`.
+_SENTENCE_END_CHARS = (".", "!", "?")
+_SENTENCE_EXTENSION_MAX_MS = 1500
+_SENTENCE_EXTENSION_MAX_REMAINDER_WORDS = 12
+_SENTENCE_EXTENSION_PREFIX_LENGTHS = (None, 6, 4)
+_SENTENCE_EXTENSION_PROBE_WORDS = 5
+_SENTENCE_EXTENSION_MIN_PROBE_WORDS = 2
+
+
+def _ends_sentence(word: str) -> bool:
+    return word.rstrip("\"'”’)]").endswith(_SENTENCE_END_CHARS)
+
+
+def _first_flat_index_at_or_after(flat: list[tuple[str, str, int, int]], ms: int) -> int:
+    for idx, entry in enumerate(flat):
+        if entry[2] >= ms:
+            return idx
+    return len(flat)
+
+
+def _extend_real_anchors_to_sentence_end(
+    sections: list[dict],
+    voice_script: str,
+    whisper_transcript: list[dict],
+    language: str = "en",
+    *,
+    max_extension_ms: int = _SENTENCE_EXTENSION_MAX_MS,
+) -> list[dict]:
+    """Extend a real-anchored beat's hold to its own sentence's real end,
+    bounded to ``max_extension_ms``, when the following beat has no anchor
+    of its own to protect.
+
+    Deterministic, no AI call. For each qualifying beat: takes the real
+    Whisper words already playing during its own (currently assigned) span
+    (``_words_in_ms_span`` — the same function fallback beats already use
+    for their own ``script_text``), locates that probe phrase in the real,
+    punctuated ``voice_script`` text (forward-only, monotonic cursor — same
+    shape as every other hint-locating mechanism in this module), and checks
+    whether the sentence containing it continues past the probe. If it does,
+    walks forward to the sentence's real end, then searches for those
+    remaining words in the real Whisper transcript, bounded to
+    ``max_extension_ms`` past the beat's current end. Only ever extends a
+    beat's end (and correspondingly pulls the next beat's start forward to
+    match, never leaving a gap or an overlap); never shortens anything,
+    never invents timing, and gives up silently (no extension) the moment
+    any step doesn't produce a confident match — a missed extension leaves
+    the pre-existing behavior unchanged, never a worse one.
+
+    Only fires when the current beat is a real anchor
+    (``script_text_missing`` falsy) and the immediately following beat is a
+    fallback (``script_text_missing`` truthy) — a real anchor next to
+    another real anchor is never touched, since forcing that boundary would
+    risk exactly the "semantic anticipation" defect the round-4 fix already
+    eliminated.
+    """
+    if len(sections) < 2:
+        return sections
+    words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, language)
+    if not words:
+        return sections
+    flat = _flatten_transcript(whisper_transcript)
+    if not flat:
+        return sections
+
+    result = [dict(s) for s in sections]
+    script_cursor = 0
+
+    for i in range(len(result) - 1):
+        current = result[i]
+        nxt = result[i + 1]
+        if current.get("script_text_missing") or not nxt.get("script_text_missing"):
+            continue
+
+        spoken = _words_in_ms_span(flat, current["audio_start_ms"], current["audio_end_ms"])
+        spoken_words = spoken.split() if spoken else []
+        if len(spoken_words) < _SENTENCE_EXTENSION_MIN_PROBE_WORDS:
+            continue
+        probe = " ".join(spoken_words[-_SENTENCE_EXTENSION_PROBE_WORDS:])
+
+        located = _locate_hint_in_tokens(probe, script_cursor, norm_tokens, token_word_idx, language)
+        if located is None:
+            continue
+        _probe_start, probe_end, next_cursor = located
+        script_cursor = next_cursor
+
+        if probe_end <= 0 or _ends_sentence(words[probe_end - 1]):
+            continue
+
+        remainder_end = probe_end
+        while (
+            remainder_end < len(words)
+            and remainder_end - probe_end < _SENTENCE_EXTENSION_MAX_REMAINDER_WORDS
+        ):
+            hit_end = _ends_sentence(words[remainder_end])
+            remainder_end += 1
+            if hit_end:
+                break
+        else:
+            continue
+        remainder_words = words[probe_end:remainder_end]
+        if not remainder_words:
+            continue
+
+        from_idx = _first_flat_index_at_or_after(flat, current["audio_end_ms"])
+        max_start_ms = current["audio_end_ms"] + max_extension_ms
+        found = None
+        for prefix_len in _SENTENCE_EXTENSION_PREFIX_LENGTHS:
+            candidate_words = remainder_words if prefix_len is None else remainder_words[:prefix_len]
+            if not candidate_words:
+                continue
+            candidate_tokens = _normalize_phrase(" ".join(candidate_words), language)
+            if not candidate_tokens:
+                continue
+            found = _search_subsequence(flat, from_idx, candidate_tokens, max_start_ms=max_start_ms)
+            if found is not None:
+                break
+        if found is None:
+            continue
+
+        found_idx, matched_len = found
+        new_end_ms = flat[found_idx + matched_len - 1][3]
+        if new_end_ms <= current["audio_end_ms"]:
+            continue
+
+        logger.info(
+            "STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END beat_order=%s "
+            "old_end_ms=%d new_end_ms=%d extended_ms=%d",
+            current.get("beat_order"), current["audio_end_ms"], new_end_ms,
+            new_end_ms - current["audio_end_ms"],
+        )
+        current["audio_end_ms"] = new_end_ms
+        current["duration_sec"] = max(new_end_ms - current["audio_start_ms"], 0) / 1000
+        nxt["audio_start_ms"] = new_end_ms
+        nxt["duration_sec"] = max(nxt["audio_end_ms"] - new_end_ms, 0) / 1000
+
+    return result
+
+
 def split_into_beats(
     voice_script: str,
     duration_ms: int,
@@ -1313,6 +1469,15 @@ def split_into_beats(
     )
     if mapped is None:
         return None
+
+    # Live-canary fix (content 464d920b): extend a real anchor's hold to its
+    # own sentence's real end before a fallback neighbor (no anchor of its
+    # own) starts filling the gap — see _extend_real_anchors_to_sentence_end's
+    # own docstring. Runs before the hold cap so an extended beat is still
+    # subject to the same ceiling as everything else.
+    mapped = _extend_real_anchors_to_sentence_end(
+        mapped, voice_script, whisper_transcript, language,
+    )
 
     # Last-line frozen-frame guarantee: even if a bad
     # anchor slips past the proximity window AND the span sanity check, no

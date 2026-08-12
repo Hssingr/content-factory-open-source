@@ -220,6 +220,29 @@ def verify_credential(db: Session, channel_id: uuid.UUID, data: VerifyCredential
     return _load(db, channel_id)
 
 
+def clear_credential(db: Session, channel_id: uuid.UUID, data: VerifyCredential) -> Channel | None:
+    """Disconnects a platform row — clears the stored credential and
+    resets verified/active, but keeps the row (and its id) rather than
+    deleting it, matching save_credential()'s own upsert-by-(channel,
+    language, platform) convention. A no-op (not a 404) when nothing was
+    ever connected for this (language, platform) — disconnecting an
+    already-disconnected row is not an error."""
+    if db.get(Channel, channel_id) is None:
+        return None
+    platform = (
+        db.query(ChannelPlatform)
+        .filter_by(channel_id=channel_id, language=data.language, platform=data.platform)
+        .first()
+    )
+    if platform is not None:
+        platform.credentials_encrypted = None
+        platform.platform_channel_id = None
+        platform.verified = False
+        platform.active = False
+        db.commit()
+    return _load(db, channel_id)
+
+
 def activate(db: Session, channel_id: uuid.UUID) -> Channel | None:
     channel = db.get(Channel, channel_id)
     if channel is None:

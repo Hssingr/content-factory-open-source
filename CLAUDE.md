@@ -248,7 +248,8 @@ No agent writes a status outside its own row in this table. Agent 4 never
 writes `RENDERING`/`RENDERED`; Agent 5 never writes
 `GENERATING_VISUALS`/`PARENT_VISUALS_DONE`/`CHILD_SHORT_VISUALS_DONE`; Agent 6
 never writes `RENDERING`/`RENDERED` and never reads/writes
-`PublishSchedule.content_id` (Agent 7's future job, not built yet).
+`PublishSchedule.content_id` (Agent 7's job — see §11C for the TikTok slice
+now built; Facebook/Instagram/YouTube publishers remain future work).
 
 `METADATA_PENDING_APPROVAL` → `METADATA_APPROVED` has two independent
 triggers, mirroring the Telegram `PENDING_APPROVAL` → `APPROVED` precedent
@@ -536,6 +537,8 @@ Agent ownership:
 | Audio | Agent 3 | TTS generation, Whisper transcription, audio persistence, audio validation |
 | Visuals | Agent 4 | storyboard generation and validation, beat generation, timestamp mapping, Flux prompt generation and validation, Flux image generation, media reuse, child short visual remap, `VideoSection` persistence, visual-readiness task orchestration, audio-design planning and generation (SFX, section ambience, and per-content music) |
 | Rendering | Agent 5 | reading existing `VideoSection`/`AudioFile` rows, subtitles, Remotion props, rendering, render verification, `VideoRender` persistence |
+| Metadata | Agent 6 | per-platform title/description/hashtag generation, thumbnail generation (parent long-form + verified YouTube only), deterministic platform-limit enforcement, `VideoMetadata` persistence, the `RENDERED` → `METADATA_APPROVED` status machine |
+| Publishing | Agent 7 | per-platform publish orchestration (TikTok implemented — §11C; Facebook/Instagram/YouTube not yet built), reading approved `VideoMetadata`/`VideoRender` rows, `PublishSchedule` persistence |
 
 Shared services own only generic infrastructure:
 
@@ -1822,12 +1825,15 @@ screen).
 
 Rules:
 
-- **Platform credential verification itself remains fully stubbed** — this
-  phase did not touch `app/services/platform_verifier.py`. Activation now
-  consistently relies on the existing `ChannelPlatform.verified` flag
-  (requiring it `True` for every selected platform, not just one). Real
-  per-platform credential verification is a separate, not-yet-scheduled
-  phase.
+- **Platform credential verification is real for TikTok, still stubbed for
+  YouTube/Facebook/Instagram** (§8.10, Phase 1 of
+  `code_report/agent7_publisher_and_credential_verification_roadmap.md`) —
+  `app/services/platform_verifier.py`'s `_verify_tiktok` calls TikTok's own
+  `GET /v2/user/info/`; the other three verifiers still unconditionally
+  `return True`. Activation now consistently relies on the existing
+  `ChannelPlatform.verified` flag (requiring it `True` for every selected
+  platform, not just one) — for TikTok that flag is finally backed by a real
+  check; for the rest it remains vacuous until their own roadmap phases land.
 - The `HTTPException` raised on a blocked activation still carries a plain
   string `detail` (not a structured object).
 - Do not loosen check 8 back to "any platform verified" — that reopens the
@@ -2666,6 +2672,184 @@ Rules:
 - Treat `0.0 <= opacity <= 1.0` as falsy-safe: `0.0` is a legitimate
   (if unusual) fully-transparent choice — check `is not None`, never rely
   on Python truthiness, when resolving a channel's opacity.
+
+### 8.10 Platform Publishing Credential Verification — TikTok (Phase 1 of the Agent 7 roadmap)
+
+Design record: `code_report/agent7_publisher_and_credential_verification_roadmap.md`
+(full platform-by-platform research for TikTok/Facebook/Instagram/YouTube;
+this section covers only the TikTok slice that is actually implemented).
+
+**Why TikTok needed a different UI from the other three platforms:** TikTok
+has no dashboard-generated permanent credential (unlike Meta's Business
+Suite System User token) — a real, usable `access_token`/`refresh_token`
+pair can only come from a live OAuth consent redirect. The Credentials step
+(step 8 of the 9-step wizard, §8.4) therefore renders a real **"Connect
+TikTok"** button for the `tiktok` platform row instead of
+`CredentialRow.jsx`'s generic paste-a-field-grid form — `platformFields.js`
+has no `tiktok` entry at all now; `CREDENTIAL_FIELDS` only covers
+platforms that still use the manual-paste path (YouTube/Instagram/Facebook,
+each still stubbed in `platform_verifier.py`, see §8.3).
+
+Files:
+
+```text
+app/services/oauth_state.py                       (shared, provider-agnostic signed `state` param helper)
+app/services/tiktok_client.py                      (the one TikTok API integration point)
+app/services/platform_verifier.py                  (_verify_tiktok wired to tiktok_client.verify_credentials)
+app/agents/agent1_setup/routers/oauth.py           (connect + callback routes)
+app/agents/agent1_setup/routers/channels.py        (POST .../credentials/disconnect — generic, all platforms)
+app/agents/agent1_setup/services/channels.py       (clear_credential())
+app/ui/src/components/tab2/CredentialRow.jsx       (TikTok-specific Connect-button branch; account identity + Disconnect for every platform)
+app/ui/src/components/CredentialsStep.jsx          (threads platform_channel_id + disconnect callback per row)
+```
+
+**OAuth flow (popup + `postMessage`, not a frontend route/deep-link):**
+
+```text
+CredentialRow.jsx (tiktok row)
+  → window.open(api.tiktokConnectUrl(channelId, language), ...)   [popup, not the main wizard tab]
+  → GET /api/agent1/channels/{channel_id}/tiktok/connect?language=…
+  → 302 redirect to TikTok's own consent screen (www.tiktok.com/v2/auth/authorize/)
+  → operator authorizes
+  → GET /api/agent1/oauth/tiktok/callback?code=…&state=…            [TikTok redirects here]
+  → exchange code for token, verify, encrypt, save_credential()
+  → returns a tiny self-closing HTML page that window.opener.postMessage()s
+    the outcome to the frontend and calls window.close()
+  → CredentialRow.jsx's message listener updates the row's UI
+```
+
+The wizard SPA never navigates away from itself — the whole OAuth round
+trip happens in the popup window only, which is why no frontend
+routing/deep-link/resume mechanism was needed anywhere in `App.jsx` (the
+wizard has none today; building one just for this would have been a much
+larger, unrelated change). The callback route is a single fixed URL with no
+`channel_id` in the path, because it must exactly match whatever redirect
+URI is registered in the TikTok Developer Portal — which
+`(channel_id, language, platform)` a given callback belongs to instead
+travels in the `state` query param.
+
+`app/services/oauth_state.py` — `build_state()`/`parse_state()` — is
+deliberately provider-agnostic (not `tiktok_oauth_state.py`) so a future
+YouTube "Connect" flow (same roadmap, later phase — Facebook does not need
+one, see the roadmap doc §4) reuses it rather than forking a second signer.
+It reuses the existing Fernet key (`app.services.crypto`) rather than a
+second signing secret; `crypto.decrypt()` gained an optional `ttl` parameter
+for this (seconds; `None` — the default, used by every at-rest-credential
+caller — means no expiry) so a leaked/replayed `state` token stops working
+after 10 minutes (`oauth_state.DEFAULT_TTL_SECONDS`) instead of being valid
+forever.
+
+`app/services/tiktok_client.py` is the single TikTok integration point
+(CLAUDE.md §7's "one true integration point per provider" convention,
+mirroring `flux_client.py`/`elevenlabs_audio_client.py`) — raw `httpx`
+calls, no SDK (none official exists for TikTok). Scope requested is
+`user.info.basic,video.publish` — `video.publish` is requested now, during
+the verification-only phase, specifically so a later Agent 7 publish phase
+does not need a second operator re-consent for one extra scope.
+`verify_credentials()` deliberately never refreshes an expired
+`access_token` itself (a verify call is read-only by contract; auto-refresh
+belongs to a dedicated scheduled task, not yet built — see the roadmap
+doc §3.5) — an access token that expired since it was stored correctly
+fails verification, surfacing "reconnect TikTok" to the operator rather
+than silently rewriting the row mid-check.
+
+Stored `ChannelPlatform.credentials_encrypted` JSON shape for
+`platform="tiktok"`:
+
+```json
+{
+  "open_id": "...",
+  "display_name": "...",
+  "access_token": "...",
+  "access_token_expires_at": "2026-08-12T09:00:00+00:00",
+  "refresh_token": "...",
+  "refresh_token_expires_at": "2027-08-11T09:00:00+00:00",
+  "scope": "user.info.basic,video.publish"
+}
+```
+
+`platform_channel_id` = the connected account's `display_name` (falling
+back to `open_id` only if TikTok ever returns an empty display name) — a
+live-canary fix (real production gap): the callback originally set this to
+the opaque `open_id`, and nothing anywhere showed the operator which TikTok
+account a verified row was actually connected to, or offered a way to
+change it short of editing the database by hand. `oauth.py`'s callback now
+calls `tiktok_client.fetch_user_info()` directly (rather than the
+boolean-only `verify_credentials()`) specifically to capture `display_name`
+before it would otherwise be discarded, and performs the identical
+open_id-match check inline.
+
+**Disconnecting a credential (any platform, not just TikTok):**
+`POST /api/agent1/channels/{channel_id}/credentials/disconnect` (body:
+`{language, platform}`, reusing the existing `VerifyCredential` schema) →
+`channels_service.clear_credential()` clears `credentials_encrypted`,
+`platform_channel_id`, `verified`, and `active` on the matching
+`ChannelPlatform` row — a no-op (not a 404) when nothing was ever
+connected, matching `save_credential()`'s own upsert-by-`(channel,
+language, platform)` convention (same row id preserved, never delete +
+recreate). `CredentialRow.jsx` shows the connected account's identity
+(`platform_channel_id`) next to the verified badge — both collapsed and
+expanded — and a **Disconnect** button once verified, for every platform,
+not just the OAuth-connect ones; for TikTok this is the only way to switch
+which account is connected (reconnecting without disconnecting first still
+works — `save_credential()`/the OAuth callback overwrite the row in place —
+but the explicit Disconnect action is what surfaces "you are not currently
+connected to anything" instead of a stale identity lingering in the UI).
+
+New settings (`app/config.py`): `tiktok_client_key`/`tiktok_client_secret`
+(app-level, shared across every channel — never per-channel), and two
+generic, provider-agnostic settings every future OAuth-connect platform
+will also read: `public_base_url` (this backend's own externally-reachable
+origin, used to build the exact `redirect_uri` registered with a provider —
+must be real HTTPS in production) and `frontend_base_url` (the wizard SPA's
+own origin, used only as the popup callback page's `postMessage` target
+origin). See §31 for the env var names.
+
+Rules:
+
+- Do not add a manual-paste field grid for TikTok — there is no permanent
+  TikTok credential to paste; a `CREDENTIAL_FIELDS.tiktok` entry
+  reintroduced later would silently stop working the moment a real access
+  token expires (24h) with no refresh path.
+- Do not fork a second TikTok API integration point — extend
+  `app/services/tiktok_client.py`, exactly like §7.8/§7.9's fal.ai/ElevenLabs
+  "one integration point" rule.
+- `oauth_state.py` must stay provider-agnostic — a Facebook/YouTube connect
+  flow reuses it via a new `platform` value in the same state payload, never
+  a copy-pasted signer.
+- No token-refresh Beat task exists yet for TikTok's 24h access tokens — an
+  operator whose channel goes unverified for more than a day will see
+  "re-verify" correctly fail until they reconnect. This is documented, not
+  silently broken; building the scheduled refresh task is explicitly
+  deferred to the Agent 7 publishing phase (roadmap doc §3.5/§7.5), since it
+  has no purpose until something actually consumes the token between
+  verifications.
+- The OAuth popup's confirmation page does not check `event.origin` on the
+  frontend listener side — `postMessage`'s own `targetOrigin` argument
+  (set server-side to `settings.frontend_base_url`) already restricts
+  delivery to pages at the wizard's own origin before the listener ever
+  runs. Revisit only if this tool ever stops being a single-operator,
+  same-origin setup.
+
+Runtime proof (mocked TikTok HTTP boundary only, per §19.1):
+`tests/test_oauth_state.py`, `tests/test_tiktok_client.py`,
+`tests/test_platform_verifier_tiktok_wiring.py`,
+`tests/test_tiktok_oauth_router.py` — the last one drives the real FastAPI
+router end to end (connect redirect shape, every callback error branch,
+the happy path's exact persisted-credential shape via a real
+`crypto.decrypt()` round trip, and that `display_name` is captured into both
+the stored credentials JSON and `platform_channel_id`, falling back to
+`open_id` when empty), stubbing only
+`tiktok_client.exchange_code_for_token`/`.fetch_user_info` and asserting
+`channels_service.save_credential()`'s exact call arguments (that
+pre-existing function itself is unmodified, already-relied-upon code shared
+with every other platform's manual-paste flow — the same "stub the layer
+directly below the one under test" convention already used in
+`tests/test_agent6_scheduler_and_approval.py`). `tests/test_credential_disconnect.py`
+covers `clear_credential()` directly and the disconnect router endpoint
+(real FastAPI `TestClient`, an in-memory fake DB supporting real SQLAlchemy
+`.filter()` expressions — the same convention, since `clear_credential()`
+shares `save_credential()`/`verify_credential()`'s `_load()` call).
 
 ---
 
@@ -6141,6 +6325,97 @@ expected general-cap overage, not a cascade artifact).
   forcing; 6000ms — close to this content's own real 5540ms value — stays
   protected).
 
+#### `_extend_real_anchors_to_sentence_end` — a real anchor's own sentence cut short by a fallback neighbor (live-canary, content 464d920b-d149-4be4-921e-ee380cfd49d5)
+
+A fresh live test (a real Solo Short, independently cross-checked against a
+fresh ChatGPT review) showed the same "next visual arrives before the
+current sentence finishes" defect the hook-window fixes above address, but
+occurring **throughout the whole video**, not just the first 3 seconds —
+outside the hook window's scope entirely. Two concrete instances, both
+confirmed to the millisecond against the real persisted beats and the real
+Whisper transcript:
+
+- Beat 6 (real anchor, Langley's reaction shot) ended at 33100ms while the
+  real transcript shows "...convinced it would restore his sight" not
+  finishing until 33540ms — beat 7 (the newspaper-tunnel image, a fallback
+  with no anchor of its own) started 440ms before the sentence it cut away
+  from was even done. ChatGPT independently flagged this exact moment: "the
+  orange-related visual ends... while the narration is still finishing
+  ...convinced it would restore his sight."
+- Beat 16 (real anchor, the correct "body uncovered under newspapers"
+  image) ended at 65348ms while "buried under fallen newspapers and junk"
+  continued until 67580ms — beat 17, a fallback whose own content is a
+  *different story moment* (Langley setting the trap, not the body being
+  found), started 2232ms early, landing squarely inside the still-ongoing
+  discovery narration. ChatGPT flagged this region as "over-edited... too
+  many visual decisions for one semantic sequence."
+
+**Root cause, confirmed by reading `_resolve_boundaries()` directly rather
+than assuming (§11.4's own established discipline):** a beat's
+`audio_end_ms` is never derived from its own `end_hint` match at all —
+`anchors[i] = flat[match[0]][2]` uses only the `start_hint` match's start
+position; a real anchor's *end* is simply wherever the next beat's (possibly
+interpolated) start lands. When that next beat is an unmatched fallback, its
+start is a proportional, suggested-duration-weighted guess with zero
+awareness of whether the *current* beat's own sentence has actually
+finished. `end_hint` plays no role in boundary computation whatsoever, and
+can even be stale/duplicate text carried over from an earlier point in the
+script (confirmed directly: beat 7's own `end_hint` was leftover text
+duplicated from beat 1's intro span) — so it is not a usable signal for
+detecting this defect.
+
+`storyboard._extend_real_anchors_to_sentence_end(sections, voice_script,
+whisper_transcript, language)` — deterministic, no AI call, wired into
+`split_into_beats()` immediately after `map_storyboard_beats_to_timestamps()`
+and before `_apply_visual_hold_cap()`. For every beat whose next neighbor is
+an unmatched fallback:
+
+1. Takes the real Whisper words already playing during the beat's own
+   (currently assigned) span via `_words_in_ms_span()` — the same function
+   fallback beats already use for their own `script_text` — and uses the
+   last few as a probe phrase.
+2. Locates that probe in the real, punctuated `voice_script` text
+   (forward-only, monotonic cursor — same shape as every other
+   hint-locating mechanism in this module, via the shared
+   `_build_word_token_index()`/`_locate_hint_in_tokens()` helpers the
+   hook-split mechanism already established).
+3. If the sentence containing the probe continues past it (checked via
+   `_ends_sentence()` — a word ending in `.`/`!`/`?`, tolerant of a trailing
+   quote/bracket), walks forward to the sentence's real end (capped at
+   `_SENTENCE_EXTENSION_MAX_REMAINDER_WORDS`, 12 words).
+4. Searches for those remaining words in the real Whisper transcript,
+   forward-only from the beat's current end, bounded to
+   `_SENTENCE_EXTENSION_MAX_MS` (1500ms) — trying the full remainder then two
+   shrinking prefixes (6, then 4 words) for tolerance to a single misheard
+   word near the end, mirroring `_locate_phrase()`'s own shrinking-prefix
+   convention.
+5. On a match, extends the beat's end to the real sentence end and pulls the
+   fallback neighbor's start forward to match — never leaving a gap or
+   overlap. Any failure at any step (no probe words, probe not locatable,
+   sentence already ends at the probe, remainder not found within the
+   bound) leaves the beat completely unchanged — a missed extension is the
+   pre-existing behavior, never a worse one.
+
+Only fires when the current beat is a real anchor and the next beat is a
+fallback — a real anchor next to another real anchor is never touched
+(forcing that boundary would risk exactly the "semantic anticipation"
+defect the round-4 fix already eliminated in the other direction). Log:
+`STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END`.
+
+Scoped to `split_into_beats()` (the direct storyboard path — parent
+long-form and Solo Shorts) only. `remap_beats_for_short()` (the
+child-of-parent Short remap path) is not wired to this yet — no live
+evidence of the same defect has been gathered there, and CLAUDE.md's own
+discipline is to fix what's evidenced, not extend speculatively.
+
+Runtime proof: `tests/test_storyboard_sentence_boundary_extension.py` —
+`_ends_sentence()`/`_first_flat_index_at_or_after()` unit tests; synthetic
+reproductions of the extend/no-extend/bounded-cap/no-mutation cases; and
+two regression tests built from this content's own real `voice_script` text
+and real Whisper word timings, each proving the exact real defect (beat
+6→7's 33100→33540ms extension, beat 16→17's 65348→67580ms extension) is
+now fixed to the exact millisecond the real transcript supports.
+
 #### `_run_parent_visuals` — stale-visuals guard (audit V-6b + roadmap 2d / audit P0-3)
 
 File:
@@ -8991,6 +9266,256 @@ Rules:
   (Archivo Black) and fixed overlay styling are documented defaults, not
   yet configurable (roadmap's still-open Open Decision item).
 
+## 11C. Agent 7 — Publishing (TikTok)
+
+Design record: `code_report/agent7_publisher_and_credential_verification_roadmap.md`
+(full platform-by-platform research; this section covers only the TikTok
+publish slice that is actually implemented — Phase 1's publish half,
+following Phase 1's credential-verification half documented in §8.10).
+
+### 11C.1 Agent 7 Responsibilities
+
+Agent 7 owns:
+
+- Per-platform publish orchestration — deciding which content/language is
+  eligible, loading the render file and approved metadata, calling the
+  platform's API, and persisting the outcome.
+- `PublishSchedule` row creation and status transitions
+  (`SCHEDULED`/`PUBLISHING`/`PUBLISHED`/`FAILED`/`CANCELLED`).
+
+Agent 7 must not:
+
+- Generate scripts, audio, visuals, renders, or metadata — it only reads
+  already-approved artifacts (`Content.status == "METADATA_APPROVED"`,
+  existing `VideoRender`/`VideoMetadata` rows).
+- Write any `Content.status` value — there is no post-`METADATA_APPROVED`
+  status in the state machine; publishing success/failure lives entirely on
+  `PublishSchedule`, never on the content row itself.
+- Call a provider API directly from agent code — every TikTok call goes
+  through the shared `app.services.tiktok_client` (CLAUDE.md §7's "one
+  integration point per provider" rule), exactly like every other shared
+  provider client in this codebase.
+
+**Implemented: TikTok only.** Facebook, Instagram, and YouTube publishers
+are later, not-yet-built roadmap phases — see the design doc. TikTok
+publishing applies only to short-form content
+(`Content.is_short_episode == True` — a child-of-parent Short or a Solo
+Short, CLAUDE.md §12); a parent long-form video has no 9:16 render for
+TikTok and is always reported as ineligible, never attempted.
+
+### 11C.2 TikTok Publish Flow
+
+```mermaid
+flowchart TD
+    A[Content METADATA_APPROVED, is_short_episode] --> B[run_tiktok_publish_for_all_languages]
+    B --> C{short-form VideoRender exists per language?}
+    C -->|no| D[skipped: no_short_render]
+    C -->|yes| E[run_tiktok_publish_for_content per language]
+    E --> F{ChannelPlatform tiktok verified?}
+    F -->|no| G[skipped: tiktok_not_connected_or_verified]
+    F -->|yes| H{VideoMetadata tiktok row exists?}
+    H -->|no| I[skipped: no_tiktok_metadata]
+    H -->|yes| J[tiktok_client.publish_video]
+    J --> K[PublishSchedule PUBLISHED/FAILED]
+```
+
+Files:
+
+```text
+app/services/tiktok_client.py                                (Content Posting API — creator_info, chunked FILE_UPLOAD, status poll)
+app/agents/agent7_publish/services/tiktok_publisher.py        (Agent 7 orchestration — eligibility, PublishSchedule persistence)
+test_pipeline/test_full_pipeline.py                           (STEP 10, opt-in via --publish-tiktok — the only caller today)
+```
+
+#### `app.services.tiktok_client` — the Content Posting API integration
+
+Adds Direct Post functions alongside the existing OAuth/verify functions
+(§8.10): `query_creator_info()`, `init_video_upload()`, `upload_video_file()`,
+`fetch_publish_status()`, and the high-level `publish_video()` orchestrator
+that chains all four. `TikTokPublishError` is a distinct exception from
+`TikTokAuthError` (§8.10) — auth failures and publish failures are different
+failure classes with different callers' handling needs.
+
+- **Upload transport is `FILE_UPLOAD`, never `PULL_FROM_URL`** — the render
+  file's bytes are PUT directly to TikTok's `upload_url` in sequential
+  chunks; no public HTTPS hosting is needed for TikTok (unlike Instagram's
+  Content Publishing API, which mandates a public `video_url` — roadmap
+  doc §5.4). This is the one platform in the roadmap that needed no new
+  media-staging infrastructure.
+- **Chunking follows TikTok's Media Transfer Guide exactly**: a chunk must
+  be 5–64 MB except the final chunk (up to 128 MB to absorb the remainder);
+  a video that resolves to a single chunk (under ~20 MB) always reports
+  `chunk_size == video_size`, never the 10 MB target size, so the init
+  request never describes a chunk larger than the file actually is.
+  `_compute_chunk_plan(video_size)` is a pure, unit-tested function; the
+  byte-range math (including the final chunk absorbing the remainder) lives
+  in `upload_video_file()`. Chunks are uploaded strictly sequentially —
+  TikTok's guide explicitly disallows parallelizing them.
+- **`creator_info/query` is always called first**, per TikTok's own
+  documented flow, and its `privacy_level_options` is the single source of
+  truth for what `privacy_level` may be requested — `publish_video()` fails
+  loud (`TikTokPublishError`) rather than silently substituting a value the
+  creator never actually authorized (CLAUDE.md §15 rule 3).
+  **`privacy_level_options` reflects the ACCOUNT's own audience settings,
+  not the app's audit status** — a private account's real response was
+  `["FOLLOWER_OF_CREATOR", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"]`, not
+  trimmed down to just `["SELF_ONLY"]` (an earlier version of this section
+  incorrectly assumed TikTok force-limited the list pre-audit — it doesn't).
+  The unaudited-app restriction (`SELF_ONLY` required, independent of
+  whatever else the account allows) is a *separate* constraint TikTok
+  enforces at `video/init` time, surfaced as the
+  `unaudited_client_can_only_post_to_private_accounts` error code on a
+  mismatch. **Live-canary fix (real production run, a genuinely private
+  test account):** `publish_video()` previously resolved an unspecified
+  `privacy_level` as `allowed_privacy[0]` — for that account this silently
+  picked `"FOLLOWER_OF_CREATOR"`, which TikTok correctly rejected, producing
+  a 403 that looked account-related but was actually this codebase picking
+  the wrong option from an otherwise-correct list. Fixed at two layers: (1)
+  `publish_video()` now prefers `"SELF_ONLY"` whenever it's present in
+  `allowed_privacy`, regardless of position, logging
+  `TIKTOK_PUBLISH_PRIVACY_LEVEL_DEFAULTED` when it does (a real, logged
+  default — not silent; only falls back to `allowed_privacy[0]` if
+  `SELF_ONLY` genuinely isn't offered, which shouldn't happen in practice);
+  (2) `tiktok_publisher.py` now passes `privacy_level="SELF_ONLY"`
+  *explicitly* rather than relying on that client-side default at all — a
+  real Agent 7 policy decision (the only level TikTok accepts pre-audit,
+  and the safest choice post-audit too, since no UI/mechanism yet lets a
+  creator choose a different one). `publish_video()` also now logs
+  `TIKTOK_PUBLISH_CREATOR_INFO` (creator username/nickname, the real
+  `privacy_level_options`, max duration) unconditionally on every call —
+  added specifically so a future rejection can be cross-checked against
+  exactly which account and options TikTok's API is operating on, without
+  guessing.
+- **Status polling respects TikTok's 6-requests/minute-per-token cap**
+  (creator_info + init + every status poll share that budget) — default
+  poll interval is 10s, not a tighter value that would risk the cap.
+  `publish_video()` accepts injectable `sleep_fn`/`time_fn` parameters for
+  deterministic tests; no production caller passes them.
+- `publish_video()` returns a result dict (`PUBLISH_COMPLETE`/`FAILED`/
+  `TIMEOUT`) rather than raising for a TikTok-side terminal failure — a
+  video that reached TikTok and was rejected (or timed out waiting on a
+  status transition) is a real, already-attempted post, not a transport
+  exception; the caller decides how to record that distinction.
+  `TikTokPublishError` is raised only for a genuine request/transport
+  failure (nothing was successfully attempted).
+
+#### `app.agents.agent7_publish.services.tiktok_publisher` — the orchestrator
+
+- `run_tiktok_publish_for_content(content_id, language, db) -> dict` — the
+  single-language worker. Eligibility checks, in order: content exists →
+  `is_short_episode` → `Content.status == "METADATA_APPROVED"` → not
+  already `PUBLISHED` (idempotency) → `ChannelPlatform(platform="tiktok")`
+  exists and `verified` → a `format="short"` `VideoRender` row exists for
+  this `(content_id, language)` → the render file exists on disk → a
+  `VideoMetadata(platform="tiktok")` row exists. Every ineligibility reason
+  returns `{"status": "skipped", "reason": ...}` (or `"failed"` for the two
+  cases that represent real problems — a missing render file, or a
+  corrupt/undecryptable stored credential) rather than raising — matching
+  Agent 3/Agent 6's own "one item's non-eligibility never crashes the
+  caller" convention.
+- **Idempotent, with automatic retry-on-failure**: a prior `PUBLISHED`
+  `PublishSchedule` row for the exact `(content_id, platform="tiktok",
+  language)` short-circuits immediately, never calling TikTok again. A
+  prior `FAILED` row is retried automatically (same row, `retry_count`
+  incremented) — the same "FAILED is a failure state, not valid data;
+  retrying is the default resumable behavior" convention every stage in
+  `test_pipeline/test_full_pipeline.py` already uses. There is deliberately
+  **no** force-republish path — unlike every `--force-*` regeneration flag
+  elsewhere in this codebase, forcibly re-publishing an already-`PUBLISHED`
+  row would post a real duplicate video to a real account, not cheaply
+  regenerate an artifact.
+- `_build_caption(metadata)` — TikTok has one text field
+  (`post_info.title`, which doubles as the caption), unlike the separate
+  title/description/hashtags Agent 6 persists — prefers `description` (the
+  longer, more complete text) over `title`, appends hashtags, and truncates
+  at a word boundary to TikTok's real 2200-character `post_info.title`
+  ceiling.
+- `run_tiktok_publish_for_all_languages(content_id, db) -> list[dict]` —
+  the per-content entrypoint (one call per content row), mirroring every
+  other agent's "per-content orchestrator loops over its own per-language
+  worker" convention (Agent 5's `_process_language()`, Agent 6's per-
+  `(language, platform)` loop). Resolves which languages actually have a
+  `format="short"` render, then calls the single-language worker once per
+  language — one language's failure never blocks a sibling language.
+
+**Deliberately not resolved by this phase** — the `PublishSchedule.content_id`
+pre-creation/binding design question the roadmap doc flags at §7.6:
+`schedule_content_creation()` (§14) still pre-creates `PublishSchedule` rows
+a day ahead with `content_id=NULL`, and nothing binds those rows to a real
+content item once it reaches `METADATA_APPROVED`. Agent 7's TikTok
+orchestrator does not try to bind one of those pre-created slots — it
+creates and owns its own `PublishSchedule` row directly, keyed by
+`(content_id, platform, language)`, the moment `run_tiktok_publish_for_content()`
+first runs for a given pair. Both mechanisms coexist in the same table
+without conflict (no unique constraint ties them together); unifying them
+is separate, not-yet-scheduled scope. `dispatch_publishing()` (§14) is
+therefore still exactly the placeholder it was before this phase — Agent 7
+is driven only by the operator harness today (§11C.3), not by Celery Beat.
+
+### 11C.3 Operator Harness Integration
+
+`test_pipeline/test_full_pipeline.py` gained **STEP 10: Parent + child
+TikTok publish**, inserted between STEP 9 (metadata) and STEP 11 (final
+summary, renumbered from STEP 10). Unlike every other step, it is **never
+attempted unless the operator explicitly passes `--publish-tiktok`** — not
+even `--confirm` implies it, since `--confirm`'s contract is "may call paid
+APIs", not "may take an irreversible public action" (posting a real video
+to a real TikTok account). `_run_step_publish(content, db, *, enabled)`
+prints a one-line "disabled" notice and returns without calling anything
+when `enabled=False`; every content row (parent included) is still passed
+through it so the summary output is consistent, relying on
+`run_tiktok_publish_for_all_languages()`'s own ineligibility reporting to
+correctly skip the parent.
+
+A dedicated `--from-publish CONTENT_ID` resume flag mirrors `--from-metadata`'s
+shape but targets only STEP 10; it refuses (exit 1, before any DB
+connection) if `--publish-tiktok` was not also passed, since reaching this
+flag signals explicit operator intent that the safety flag's absence would
+otherwise silently defeat. There is no `--force-publish` — see §11C.2's
+idempotency note. The final summary table's `TikTok` column reads existing
+`PublishSchedule` rows only (never calls TikTok) — `"-"` means Agent 7 was
+never attempted for that row.
+
+**`--tiktok-privacy-level`** (`choices=["SELF_ONLY", "MUTUAL_FOLLOW_FRIENDS",
+"FOLLOWER_OF_CREATOR", "PUBLIC_TO_EVERYONE"]`, default `"SELF_ONLY"`) is the
+harness's own caller-owned policy value — threaded through
+`_run_step_publish()` → `run_tiktok_publish_for_all_languages()` →
+`run_tiktok_publish_for_content()` → `tiktok_client.publish_video()`'s
+`privacy_level` parameter (§11C.2), never hardcoded at any layer. The
+default keeps the harness safe out of the box (the only value TikTok
+accepts from an unaudited/Sandbox app, per §11C.2's live-canary fix); once
+the app is hosted and passes TikTok's Content Posting API audit, the
+operator opts into a different value explicitly
+(`--tiktok-privacy-level PUBLIC_TO_EVERYONE`) rather than the code ever
+changing this default on its own. `tiktok_client.publish_video()` still
+validates whatever value arrives against the connected creator's real
+`privacy_level_options` and fails loud on a mismatch — this flag can
+request a value, never force one past that check.
+
+Rules:
+
+- Do not make `--publish-tiktok` implied by `--confirm` or any other
+  existing flag — a real post to a real account must always be a separate,
+  explicit opt-in.
+- Do not add a `--force-publish` flag without a new, explicit operator
+  decision superseding §11C.2's "no forced duplicate post" rule.
+- Do not hardcode `"SELF_ONLY"` back into `tiktok_publisher.py` or
+  `tiktok_client.py` — `privacy_level` must stay a parameter threaded from
+  the caller (today `test_full_pipeline.py`'s CLI flag; a future real
+  trigger threads its own value the same way), with `"SELF_ONLY"` only ever
+  appearing as each function's *default*, never a constant substituted for
+  whatever the caller actually requested.
+
+Runtime proof (mocked `tiktok_client` HTTP boundary and mocked
+`tiktok_publisher.tiktok_client.publish_video` only, per CLAUDE.md §19.1):
+`tests/test_tiktok_publish_client.py` (chunk planning, the four Content
+Posting API functions, and `publish_video()`'s orchestration — privacy-level
+resolution, the poll loop, terminal-status handling, timeout handling) and
+`tests/test_tiktok_publisher.py` (every eligibility branch, idempotency/retry,
+caption building, and the per-content `run_tiktok_publish_for_all_languages()`
+wrapper, against the same in-memory fake-DB convention established in
+`tests/test_agent6_scheduler_and_approval.py`).
+
 ---
 
 ## 12. Parent vs Child Short vs Solo Short Comparison
@@ -9016,6 +9541,7 @@ Rules:
 | Status flow | parent flow (§4.1) | child flow (§4.2, may defer `GENERATING_VISUALS`→`AUDIO_DONE` waiting on its parent) | parent-shaped flow (§4.4) — never defers waiting on a parent, since it has none |
 | Part label (`Short.tsx`) | n/a | shown (`settings.short_part_label_enabled`, real `total_parts>1`) | always suppressed (`total_parts=1`, Finding E, §11A.4) |
 | Agent 6 thumbnail (§11B) | generated (`is_short_episode == False`, verified YouTube platform required) | never generated (`is_short_episode == True`) — text metadata only | never generated (`is_short_episode == True`) — text metadata only, same as a child short episode |
+| Agent 7 TikTok publish (§11C) | never eligible — `parent_has_no_short_form_render` | eligible (`is_short_episode == True` + a `format="short"` render) | eligible, same as a child short episode |
 
 ---
 
@@ -9265,6 +9791,7 @@ Important tasks:
 | `pickup_rendered_content` | enqueue Agent 6 metadata generation once status is `RENDERED` (never `NEEDS_REVIEW`) |
 | `run_agent6_metadata_for_content` | generate titles/descriptions/hashtags/thumbnail; persist `VideoMetadata` rows |
 | `check_metadata_auto_approve` | promote `METADATA_PENDING_APPROVAL` content past `settings.metadata_auto_approve_seconds` to `METADATA_APPROVED` |
+| `dispatch_publishing` | **placeholder, unchanged by §11C** — logs `PublishSchedule` rows due within 30 minutes; does not call any Agent 7 publisher. Agent 7's TikTok slice is driven only by the operator harness (`test_pipeline/test_full_pipeline.py --publish-tiktok`) today, not by Beat — see §11C.2's note on the still-unresolved `PublishSchedule.content_id` binding design question |
 
 Rules:
 
@@ -10098,6 +10625,7 @@ STORYBOARD_HOOK_BEAT_SPLIT
 STORYBOARD_HOOK_BEAT_SPLIT_FAILED
 SHORT_VISUAL_HOLD_CAP_FORCED_DESPITE_REAL_ANCHOR
 AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT
+STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END
 ```
 
 Rules:
@@ -10358,6 +10886,10 @@ TELEGRAM_CHAT_ID
 FERNET_KEY
 REMOTION_PATH
 METADATA_AUTO_APPROVE_SECONDS
+TIKTOK_CLIENT_KEY
+TIKTOK_CLIENT_SECRET
+PUBLIC_BASE_URL
+FRONTEND_BASE_URL
 ```
 
 Rules:
@@ -10426,6 +10958,8 @@ These are current engineering risks to monitor, not future feature promises.
 | Thumbnail font-glyph-coverage heuristic | `thumbnail.py`'s `_font_covers_text()` is a bbox-equality probe against a Private-Use-Area codepoint (U+E000), not a real cmap membership check (no `fontTools` dependency exists in this codebase). It assumes the probe codepoint is itself undefined in the bundled font — true for the current Archivo Black text face, but not guaranteed for an icon/symbol font (e.g. Font Awesome) that deliberately assigns real glyphs into the Private Use Area. Any future per-channel font-choice phase (§8.1's still-open pattern, roadmap Open decisions) must re-verify this probe against whichever font it adds, not assume it transfers unchanged |
 | Ambience loop-seam masking is a mitigation, not a true crossfade | `loopSeamMaskGainAtFrame()` (§7.9) dips volume around every loop-wrap point rather than genuinely crossfading two overlapping `<Audio>` elements — Remotion has no native crossfading-loop primitive, and true retiling would need the source clip's own real length as a hard per-iteration ceiling. This turns a hard, audible cut into a brief dip; it does not eliminate the seam's existence. A future phase could implement true multi-`<Audio>` crossfaded retiling if the dip proves audibly insufficient in real review |
 | Visual hold cap can now leave a beat over its content-shape ceiling | `_apply_visual_hold_cap()`'s real-anchor protection (§11.4, live-canary fix) deliberately stops forcing a real-anchored beat's start earlier — the trade-off is that the PRECEDING over-cap beat's hold is left uncapped at that one boundary instead. This is an intentional "wrong timing is worse than a long hold" choice, not an oversight, but it means the hold-cap ceiling (9s parent / 4s Short) is no longer a hard guarantee for every beat in a sequence with enough real anchors packed closely together |
+| Two independent `PublishSchedule` row sources (§11C.2) | `schedule_content_creation()` still pre-creates `content_id=NULL` rows a day ahead per `(channel, platform, language)` slot; Agent 7's TikTok orchestrator creates and owns its own row directly, keyed by `(content_id, platform, language)`, with no attempt to bind one of the pre-created slots. Nothing conflicts today (no unique constraint ties them together) but the pre-created rows are permanently orphaned until a future phase resolves the binding design question the roadmap doc flags at §7.6 |
+| No TikTok access-token refresh Beat task | TikTok access tokens expire after 24h (§8.10); nothing currently refreshes a stored token proactively. A channel that goes unverified for more than a day will correctly fail re-verification/publish until the operator reconnects — documented, not silently broken, but a real operational gap until the roadmap's §3.5 refresh task is built |
 
 ---
 

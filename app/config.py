@@ -327,5 +327,25 @@ class Settings(BaseSettings):
     # (lower beat_intensity loses; earlier wins on a tie), never both.
     audio_design_min_sfx_spacing_ms: int = 6000
 
+    # Platform publishing credential verification / Agent 7 roadmap
+    # (code_report/agent7_publisher_and_credential_verification_roadmap.md).
+    # App-level OAuth client identifiers — shared across every channel; each
+    # channel's own per-(language, platform) access/refresh token lives
+    # encrypted in ChannelPlatform.credentials_encrypted, never here.
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+
+    # This backend's own externally-reachable origin, used to build the
+    # OAuth redirect_uri registered with each platform's developer console
+    # (must match exactly what's registered there). Providers reject
+    # non-HTTPS redirect URIs outside local development — set a real public
+    # HTTPS domain here before connecting a platform in production.
+    public_base_url: str = "http://localhost:8000"
+    # Origin of the Agent 1 setup wizard SPA — used only as the postMessage
+    # target origin the OAuth callback page's confirmation script posts to
+    # (roadmap §7's popup+postMessage pattern; the wizard never navigates
+    # away from itself, so no deep-link/resume routing was needed).
+    frontend_base_url: str = "http://localhost:5173"
+
 
 settings = Settings()

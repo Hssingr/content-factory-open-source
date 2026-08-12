@@ -51,6 +51,7 @@ export const api = {
   upsertTimings:       (id, body)   => req('PUT',    `/channels/${id}/timings`, body),
   saveCredentials:     (id, body)   => req('POST',   `/channels/${id}/credentials`, body),
   verifyCredential:    (id, body)   => req('POST',   `/channels/${id}/verify`, body),
+  disconnectCredential: (id, body)  => req('POST',   `/channels/${id}/credentials/disconnect`, body),
   getReadiness:        (id)         => req('GET',    `/channels/${id}/readiness`),
   activateChannel:     (id)         => req('POST',   `/channels/${id}/activate`),
   deactivateChannel:   (id)         => req('POST',   `/channels/${id}/deactivate`),
@@ -73,6 +74,14 @@ export const api = {
   // Plain URL builder (not a fetch helper) — used directly as an <img src>.
   // variant: "original" | "watermark" | "candidate".
   channelLogoUrl: (id, variant) => `${BASE}/channels/${id}/logo/${variant}`,
+
+  // TikTok OAuth "Connect" — plain URL builder (not a fetch helper), opened
+  // in a popup window by CredentialRow.jsx. The backend redirects the popup
+  // to TikTok's consent screen; the callback posts the result back via
+  // window.postMessage and closes the popup itself, so nothing here needs
+  // to await a response.
+  tiktokConnectUrl: (id, language) =>
+    `${BASE}/channels/${id}/tiktok/connect?language=${encodeURIComponent(language)}`,
 
   // Voices — browse ElevenLabs' real voice catalog (paginated, filtered the
   // same way ElevenLabs' own Voice Library lets an operator browse it).

@@ -154,6 +154,20 @@ def verify_credential(
     return {"verified": True, "language": body.language, "platform": body.platform}
 
 
+@router.post("/{channel_id}/credentials/disconnect", response_model=ChannelResponse)
+def disconnect_credential(
+    channel_id: uuid.UUID,
+    body: VerifyCredential,
+    user_id: uuid.UUID = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """Clears a connected credential (real, dashboard-connectable platforms
+    like TikTok have no other way to switch accounts — see CLAUDE.md §8.10).
+    A no-op, not a 404, when nothing was ever connected for this
+    (language, platform)."""
+    return _or_404(channels_service.clear_credential(db, channel_id, body), channel_id)
+
+
 @router.delete("/{channel_id}", status_code=204)
 def delete_channel(
     channel_id: uuid.UUID,

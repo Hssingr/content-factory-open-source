@@ -10,6 +10,10 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
   // code_report/agent1_frontend_backend_audit_2026_07_30.md, finding 4a).
   const [verifiedKeys, setVerifiedKeys] = useState(new Set())
   const [initialVerifiedMap, setInitialVerifiedMap] = useState({})
+  // platform_channel_id per key (e.g. the connected TikTok @handle) — shown
+  // in CredentialRow so the operator can see which account is actually
+  // connected instead of just a "✓ Verified" badge with no identity.
+  const [initialChannelIdMap, setInitialChannelIdMap] = useState({})
   const [loadingState, setLoadingState] = useState(true)
 
   const rows = platforms.flatMap(p => languages.map(l => ({ platform: p, language: l })))
@@ -18,12 +22,16 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
     if (!channelId) { setLoadingState(false); return }
     api.getChannel(channelId)
       .then(ch => {
-        const map = {}
+        const verifiedMap = {}
+        const channelIdMap = {}
         const keys = new Set()
         ch.platforms.forEach(p => {
-          if (p.verified) { map[`${p.platform}-${p.language}`] = true; keys.add(`${p.platform}-${p.language}`) }
+          const key = `${p.platform}-${p.language}`
+          if (p.verified) { verifiedMap[key] = true; keys.add(key) }
+          if (p.platform_channel_id) channelIdMap[key] = p.platform_channel_id
         })
-        setInitialVerifiedMap(map)
+        setInitialVerifiedMap(verifiedMap)
+        setInitialChannelIdMap(channelIdMap)
         setVerifiedKeys(keys)
       })
       .catch(console.error)
@@ -32,6 +40,13 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
 
   const markVerified = (platform, language) =>
     setVerifiedKeys(prev => new Set(prev).add(`${platform}-${language}`))
+
+  const markDisconnected = (platform, language) =>
+    setVerifiedKeys(prev => {
+      const next = new Set(prev)
+      next.delete(`${platform}-${language}`)
+      return next
+    })
 
   const allVerified = rows.length > 0 && verifiedKeys.size >= rows.length
 
@@ -65,7 +80,9 @@ export default function CredentialsStep({ channelId, languages, platforms, onBac
               platform={platform}
               language={language}
               initialVerified={initialVerifiedMap[`${platform}-${language}`] ?? false}
+              initialPlatformChannelId={initialChannelIdMap[`${platform}-${language}`] ?? ''}
               onVerified={() => markVerified(platform, language)}
+              onDisconnected={() => markDisconnected(platform, language)}
             />
           ))}
         </div>

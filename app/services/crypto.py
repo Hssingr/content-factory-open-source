@@ -22,9 +22,16 @@ def encrypt(plaintext: str) -> str:
     return _get_fernet().encrypt(plaintext.encode()).decode()
 
 
-def decrypt(ciphertext: str) -> str:
+def decrypt(ciphertext: str, ttl: int | None = None) -> str:
+    """Decrypt a Fernet token.
+
+    ``ttl`` (seconds) rejects a token whose embedded Fernet timestamp is
+    older than that window — used for short-lived OAuth ``state`` tokens
+    (app.services.oauth_state), never for at-rest credential storage, which
+    passes no ttl and must never expire.
+    """
     try:
-        return _get_fernet().decrypt(ciphertext.encode()).decode()
+        return _get_fernet().decrypt(ciphertext.encode(), ttl=ttl).decode()
     except InvalidToken as exc:
-        logger.error("Failed to decrypt credential — token may be corrupted or key mismatch")
+        logger.error("Failed to decrypt credential — token may be corrupted, expired, or key mismatch")
         raise ValueError("Credential decryption failed") from exc

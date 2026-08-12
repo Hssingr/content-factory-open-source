@@ -83,16 +83,68 @@ class ExtendRealAnchorsToSentenceEndSyntheticTest(unittest.TestCase):
         wt = _whisper_words(pairs)
         door_end = pairs[3][2]  # "door" ends mid-sentence
         quietly_end = pairs[7][2]  # "quietly." — real sentence end
+        # beat 1 has plenty of room (4000ms wide) so the full extension
+        # completes without engaging the min-remaining-span clamp — that
+        # clamp gets its own dedicated tests below.
         sections = [
             _section(0, 0, door_end, missing=False),
-            _section(1, door_end, 3300, missing=True),
+            _section(1, door_end, 4000, missing=True),
         ]
         extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
         self.assertEqual(extended[0]["audio_end_ms"], quietly_end)
         self.assertEqual(extended[1]["audio_start_ms"], quietly_end)
+        self.assertGreater(extended[0]["audio_end_ms"], extended[0]["audio_start_ms"])
+        self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
         self.assertAlmostEqual(
             extended[0]["duration_sec"], (quietly_end - 0) / 1000, places=3,
         )
+
+    def test_extension_is_clamped_to_preserve_a_minimum_next_beat_span(self):
+        # Live-canary fix (content 90f2cbcd-74a9-401e-a17f-f75c1113253d): a
+        # real production run showed an unclamped extension push the next
+        # (fallback) beat's start PAST its own already-fixed end, inverting
+        # it ("Section 22: end <= start (81784 <= 82540)") and failing the
+        # entire render. beat 1's own original span here (1500ms) is
+        # narrower than the natural extension would need (1200ms, from
+        # door_end=1200 to quietly_end=2400) once the 1000ms floor is
+        # reserved — the extension must stop short of the full sentence end
+        # rather than invert beat 1.
+        voice_script = "He opened the door and stepped inside quietly. Then he stopped."
+        pairs = self._sentence_pairs()
+        wt = _whisper_words(pairs)
+        door_end = pairs[3][2]  # 1200
+        sections = [
+            _section(0, 0, door_end, missing=False),
+            _section(1, door_end, door_end + 1500, missing=True),  # narrow: 2700
+        ]
+        extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
+        self.assertEqual(extended[0]["audio_end_ms"], extended[1]["audio_start_ms"])
+        self.assertGreater(extended[0]["audio_end_ms"], extended[0]["audio_start_ms"])
+        self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
+        # Beat 1 must keep at least the 1000ms floor, never less.
+        self.assertGreaterEqual(
+            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1000,
+        )
+        # The clamp must have actually engaged (extension stopped short of
+        # the full natural sentence end at 2400).
+        self.assertLess(extended[0]["audio_end_ms"], 2400)
+
+    def test_no_extension_when_next_beat_has_no_room_at_all(self):
+        # beat 1's own original span (300ms) is already below the 1000ms
+        # floor — there is no room to extend into it at all, so beat 0 must
+        # be left completely unchanged.
+        voice_script = "He opened the door and stepped inside quietly. Then he stopped."
+        pairs = self._sentence_pairs()
+        wt = _whisper_words(pairs)
+        door_end = pairs[3][2]
+        sections = [
+            _section(0, 0, door_end, missing=False),
+            _section(1, door_end, door_end + 300, missing=True),
+        ]
+        extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
+        self.assertEqual(extended[0]["audio_end_ms"], door_end)
+        self.assertEqual(extended[1]["audio_start_ms"], door_end)
+        self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
 
     def test_no_extension_when_already_at_sentence_boundary(self):
         voice_script = "He opened the door and stepped inside quietly. Then he stopped."
@@ -216,6 +268,7 @@ class RealContent464d920bRegressionTest(unittest.TestCase):
         # Beat 6 now holds until "sight" really finishes; beat 7 starts there.
         self.assertEqual(extended[0]["audio_end_ms"], 33540)
         self.assertEqual(extended[1]["audio_start_ms"], 33540)
+        self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
 
     def test_buried_body_sentence_no_longer_cut_short(self):
         # Real excerpt: the "body buried under newspapers" discovery sentence.
@@ -241,18 +294,28 @@ class RealContent464d920bRegressionTest(unittest.TestCase):
         # — Langley setting the trap, a different point in the story) starts
         # immediately, landing squarely inside the still-ongoing "body
         # discovery" narration — independently flagged by a fresh ChatGPT
-        # review as an over-edited sequence.
+        # review as an over-edited sequence. Beat 17's own real end (67348)
+        # is itself only 2000ms past its start — narrower than the full
+        # natural extension (2232ms) would need once the 1000ms floor is
+        # reserved, so this same real content was ALSO a live inversion risk
+        # (the exact class of bug that failed content 90f2cbcd) — the min-
+        # remaining-span clamp correctly stops the extension short instead.
         sections = [
             _section(16, 64340, 65348, missing=False),
             _section(17, 65348, 67348, missing=True),
         ]
         extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
 
-        # Beat 16 now holds through the whole "buried under newspapers and
-        # junk" sentence; the misplaced flashback beat's own window shrinks
-        # correspondingly instead of starting 2.2s too early.
-        self.assertEqual(extended[0]["audio_end_ms"], 67580)
-        self.assertEqual(extended[1]["audio_start_ms"], 67580)
+        # Beat 16 extends as far as it safely can — up to 1000ms before
+        # beat 17's own real end (67348 - 1000 = 66348) — rather than all
+        # the way to the full sentence end (67580), which would have
+        # inverted beat 17.
+        self.assertEqual(extended[0]["audio_end_ms"], 66348)
+        self.assertEqual(extended[1]["audio_start_ms"], 66348)
+        self.assertGreaterEqual(
+            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1000,
+        )
+        self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
 
 
 if __name__ == "__main__":

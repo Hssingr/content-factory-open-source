@@ -6413,8 +6413,50 @@ Runtime proof: `tests/test_storyboard_sentence_boundary_extension.py` —
 reproductions of the extend/no-extend/bounded-cap/no-mutation cases; and
 two regression tests built from this content's own real `voice_script` text
 and real Whisper word timings, each proving the exact real defect (beat
-6→7's 33100→33540ms extension, beat 16→17's 65348→67580ms extension) is
-now fixed to the exact millisecond the real transcript supports.
+6→7's 33100→33540ms extension; beat 16→17's extension, corrected below to
+65348→66348ms) is fixed to the exact millisecond the real transcript
+supports.
+
+**Follow-up fix, same day: an unclamped extension could invert the very
+beat it was pushing forward (live-canary, content
+90f2cbcd-74a9-401e-a17f-f75c1113253d).** The very first live run using this
+mechanism failed the entire render: `INVALID_PROPS reason=Section 22: end
+<= start (81784 <= 82540)`. Root cause, confirmed directly against the
+persisted `VideoSection` rows: beat 21 (a real anchor) was extended to
+82540ms, correctly pulling beat 22's (a fallback) start forward to match —
+but beat 22's own real *end* (81784ms, never touched by this function) was
+never checked against the new start, so beat 22 inverted by 756ms. This is
+the exact same class of bug `_apply_visual_hold_cap()`'s own cascade-clamp
+already guards against ("a real production bug... a chain of consecutive
+over-cap beats... pushing the next beat's forced start later with nothing
+stopping it from reaching or passing that beat's own fixed end") — the
+precedent was sitting in the same file and was not reused when this
+function was first written.
+
+Fixed by reusing the identical defensive floor: before committing an
+extension, `new_end_ms` is clamped to at most `nxt["audio_end_ms"] -
+_HOLD_CAP_MIN_REMAINING_SPAN_MS` (the same 1000ms constant
+`_apply_visual_hold_cap()` already defines and uses for this exact
+purpose). If the next beat's own original span leaves no room at all for
+even a clamped extension, the beat is left completely unchanged (no
+partial/degenerate extension). Re-deriving content 464d920b's own beat
+16→17 case against the fixed code shows it was independently exposed to the
+identical risk (beat 17's real original span was only 2000ms, 232ms
+narrower than the unclamped extension would have needed) — the earlier
+"67580ms" figure documented above was never actually safe to ship; the
+correct, clamped value is 66348ms, updated above and in the test.
+
+**Both of this content's original regression tests initially asserted only
+the target timestamp, never the non-inversion invariant** — a real gap in
+the first test pass, which is exactly why the bug shipped despite "passing"
+tests. Every test in `tests/test_storyboard_sentence_boundary_extension.py`
+now additionally asserts `audio_end_ms > audio_start_ms` on every affected
+section, and two new tests
+(`test_extension_is_clamped_to_preserve_a_minimum_next_beat_span`,
+`test_no_extension_when_next_beat_has_no_room_at_all`) cover the clamp
+directly. Do not add a future extension/timing-mutation mechanism to this
+file without the equivalent non-inversion assertion in its own tests —
+asserting the target value alone is not sufficient proof.
 
 #### `_run_parent_visuals` — stale-visuals guard (audit V-6b + roadmap 2d / audit P0-3)
 

@@ -1047,6 +1047,20 @@ def _extend_real_anchors_to_sentence_end(
         if new_end_ms <= current["audio_end_ms"]:
             continue
 
+        # Live-canary fix (content 90f2cbcd-74a9-401e-a17f-f75c1113253d): the
+        # same "Section N: end <= start" class of bug _apply_visual_hold_cap()
+        # already guards against below — an extension bounded only by
+        # max_extension_ms can still overshoot the NEXT beat's own (unrelated,
+        # already-fixed) end when that beat's original span is itself
+        # narrower than the extension amount, inverting it. Never push the
+        # next beat's start past its own end minus a minimum span.
+        next_end_ms = int(nxt.get("audio_end_ms", new_end_ms))
+        max_allowed_new_end = next_end_ms - _HOLD_CAP_MIN_REMAINING_SPAN_MS
+        if new_end_ms > max_allowed_new_end:
+            if max_allowed_new_end <= current["audio_end_ms"]:
+                continue  # no room to extend at all — leave beat unchanged
+            new_end_ms = max_allowed_new_end
+
         logger.info(
             "STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END beat_order=%s "
             "old_end_ms=%d new_end_ms=%d extended_ms=%d",

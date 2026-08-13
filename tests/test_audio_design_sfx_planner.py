@@ -41,6 +41,7 @@ from app.agents.agent4_visuals.services.audio_design_planner import (
     generate_sfx_cues_for_language_beats,
     plan_sfx_cues_for_beats,
     plan_sfx_prompt,
+    plan_story_specific_sfx_prompt,
     resolve_sfx_cues_for_beats,
 )
 from app.agents.agent4_visuals.services.visual_orchestrator import (
@@ -185,6 +186,100 @@ class SomberBeatContentSuppressionTest(unittest.TestCase):
         ) as logs:
             plan_sfx_cues_for_beats(beats)
         self.assertTrue(any("AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT" in m for m in logs.output))
+
+
+class StorySpecificSfxRefinementTest(unittest.TestCase):
+    """Operator review, content 90f2cbcd-74a9-401e-a17f-f75c1113253d: the
+    "object"/"other" catch-all motifs collapsed every real object (a
+    printing press, a stack of banknotes, a lake) onto the same two generic
+    templates, reading as "generic transition hits" rather than sounds tied
+    to what the beat depicts."""
+
+    def test_printing_press_concept_matched_in_flux_prompt(self):
+        beat = _beat(0, motif="object", flux_prompt="a heavy industrial printing press churning out paper")
+        result = plan_story_specific_sfx_prompt(beat, "medium")
+        self.assertEqual(result, "a printing press operating steadily with rhythmic mechanical clunks")
+
+    def test_printing_press_plural_form_matched(self):
+        # Live-canary fix: "printing presses" (plural) did not match the
+        # original literal "printing press" phrase pattern.
+        beat = _beat(
+            0, motif="object", flux_prompt="",
+            visual_intent="real beds and heavy printing presses inside a camp barrack",
+        )
+        result = plan_story_specific_sfx_prompt(beat, "medium")
+        self.assertEqual(result, "a printing press operating steadily with rhythmic mechanical clunks")
+
+    def test_paper_concept_matched_in_visual_intent(self):
+        beat = _beat(0, motif="object", flux_prompt="", visual_intent="crates of paper and printing equipment")
+        result = plan_story_specific_sfx_prompt(beat, "high")
+        self.assertEqual(result, "a thick stack of paper slapping down and riffling loudly")
+
+    def test_cash_handling_concept_matched(self):
+        beat = _beat(0, motif="object", flux_prompt="forged British pound notes stacked on a table")
+        result = plan_story_specific_sfx_prompt(beat, "medium")
+        self.assertEqual(result, "banknotes being counted and stacked with a steady riffle")
+
+    def test_water_impact_concept_matched(self):
+        beat = _beat(0, motif="object", flux_prompt="crates sinking beneath dark lake water")
+        result = plan_story_specific_sfx_prompt(beat, "high")
+        self.assertEqual(result, "a heavy splash as a large object plunges into deep water")
+
+    def test_stamp_concept_matched(self):
+        beat = _beat(0, motif="other", flux_prompt="an official pressing a rubber stamp firmly onto a form")
+        result = plan_story_specific_sfx_prompt(beat, "medium")
+        self.assertEqual(result, "a rubber stamp pressing down onto paper with a firm thud")
+
+    def test_machinery_concept_matched(self):
+        beat = _beat(0, motif="other", flux_prompt="gears and machinery grinding inside the factory")
+        result = plan_story_specific_sfx_prompt(beat, "low")
+        self.assertEqual(result, "a faint distant machinery hum")
+
+    def test_no_match_returns_empty_string(self):
+        beat = _beat(0, motif="object", flux_prompt="a wooden chair in an empty room")
+        self.assertEqual(plan_story_specific_sfx_prompt(beat, "medium"), "")
+
+    def test_only_applies_to_object_and_other_motifs(self):
+        # A structural motif (doorway) keeps its own reliable sound even if
+        # its content happens to mention a story-keyword concept.
+        beat = _beat(0, motif="doorway", flux_prompt="a printing press visible through the doorway")
+        self.assertEqual(plan_story_specific_sfx_prompt(beat, "medium"), "")
+
+    def test_false_positive_guard_bare_press_not_matched(self):
+        # "under pressure" must not trigger the printing_press concept.
+        beat = _beat(0, motif="object", flux_prompt="a man collapsing under pressure from his superiors")
+        self.assertEqual(plan_story_specific_sfx_prompt(beat, "medium"), "")
+
+    def test_plan_sfx_cues_for_beats_uses_story_specific_prompt(self):
+        beats = [_beat(0, motif="object", flux_prompt="banknotes stacked on a table", beat_intensity="high")]
+        planned = plan_sfx_cues_for_beats(beats)
+        self.assertEqual(
+            planned[0]["sfx_prompt"],
+            "a thick wad of banknotes being riffled and slapped down forcefully",
+        )
+
+    def test_plan_sfx_cues_falls_back_to_generic_table_when_no_concept_matches(self):
+        beats = [_beat(0, motif="object", flux_prompt="a wooden chair", beat_intensity="high")]
+        planned = plan_sfx_cues_for_beats(beats)
+        self.assertEqual(planned[0]["sfx_prompt"], "a heavy object dropping and clattering onto a hard floor")
+
+    def test_story_specific_match_logged(self):
+        beats = [_beat(0, motif="object", flux_prompt="banknotes stacked on a table")]
+        with self.assertLogs(
+            "app.agents.agent4_visuals.services.audio_design_planner", level="INFO"
+        ) as logs:
+            plan_sfx_cues_for_beats(beats)
+        self.assertTrue(any("AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC" in m for m in logs.output))
+
+    def test_somber_content_suppression_takes_priority(self):
+        # A somber beat that also happens to mention a story-keyword concept
+        # must still be suppressed entirely, not given a story-specific cue.
+        beats = [_beat(
+            0, motif="object", beat_intensity="high",
+            visual_intent="a row of gravestones near stacks of paper",
+        )]
+        planned = plan_sfx_cues_for_beats(beats)
+        self.assertEqual(planned[0]["sfx_prompt"], "")
 
 
 # ── Generation (resolve) tests — only the paid boundary is mocked ───────

@@ -1540,6 +1540,61 @@ returned, regardless of `beat_intensity`. Log:
 `plan_sfx_cues_for_beats()`, an ordinary non-somber `object`/`high` beat
 unaffected, and the log line.
 
+**Story-specific SFX refinement for the `object`/`other` catch-alls
+(operator review, content 90f2cbcd-74a9-401e-a17f-f75c1113253d).** v1's
+five structural motifs (doorway/corridor/clock/phone/screen) each get a
+reliable, specific sound, but `object`/`other` are catch-alls — every real
+object in a story (a printing press, a stack of banknotes, a lake, a
+rubber stamp) collapsed onto the same two generic templates ("a heavy
+object dropping..." / "an object being set down..."), reading as a
+repetitive "generic transition hit" rather than a sound tied to what the
+beat actually shows. TikTok's own audio guidance treats sound/voiceover/
+effects as attention and retention tools, not decoration — a cue
+interchangeable across any beat in any story fails that bar.
+
+`plan_story_specific_sfx_prompt(beat, beat_intensity)`
+(`audio_design_planner.py`) is a deterministic keyword REFINEMENT, not a
+replacement and not a v2 AI planner (this module's own Decision 13 rule
+still holds — no AI call). It only ever engages for `motif in ("object",
+"other")` — the five structural motifs keep their existing sound
+unconditionally, never second-guessed. `_SFX_STORY_KEYWORD_TEMPLATES` adds
+six concept×intensity tables (`printing_press`, `paper`, `stamp`,
+`machinery`, `cash_handling`, `water_impact`), matched against the beat's
+own `flux_prompt`/`visual_intent` text via `_SFX_STORY_KEYWORD_TRIGGERS` —
+deliberately conservative, unambiguous multi-word-or-specific terms only
+(no bare "press"/"water"/"money", which would false-positive on "under
+pressure," a rainy street, or a metaphor — same accepted tradeoff as every
+other deterministic keyword table in this codebase). `plan_sfx_cues_for_beats()`
+tries this lookup first for a qualifying beat; a beat with no matching
+concept falls through to the existing `plan_sfx_prompt()` motif+intensity
+table exactly as before — full backward compatibility for every beat this
+refinement doesn't apply to. Checked in fixed table-iteration order; a beat
+naming more than one concept is an accepted, rare edge case, not specially
+resolved. The somber-content suppression above still runs first and takes
+priority — a somber beat is never given a story-specific cue either.
+
+`_plural_aware_phrase_pattern(phrase)` — a live-canary fix found within the
+same pass: a literal `"printing press"` phrase pattern did not match this
+story's own real content ("real beds and heavy printing presses"), the
+exact beat this feature was built for. Extends `flux_generator.py`'s
+existing `_plural_aware_keyword_pattern` convention (a documented prior
+live-canary fix for the identical bug class, single-word only) to
+multi-word phrases — a trailing `s`/`es` is tolerated on the last word only
+("printing press" also matches "printing presses"; "pound note" also
+matches "pound notes"). Every trigger list stores singular/base forms only;
+pluralization is handled once, centrally, by this helper — do not
+re-introduce redundant explicit plural entries in `_SFX_STORY_KEYWORD_TRIGGERS`.
+
+Log: `AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC`. Runtime proof:
+`tests/test_audio_design_sfx_planner.py`'s `StorySpecificSfxRefinementTest`
+— each concept matched via `flux_prompt` and via `visual_intent`
+independently, the plural-form regression case reproducing this story's
+exact real text, the false-positive guard ("under pressure" must not match
+`printing_press`), motif scoping (a `doorway` beat is never overridden even
+when its content happens to mention a concept keyword), the generic-table
+fallback when no concept matches, the somber-suppression priority order,
+and the log line.
+
 Rules:
 
 - Pure/generic like the rest of §7 — no agent-specific orchestration lives
@@ -1553,6 +1608,12 @@ Rules:
   discipline §7.8/§11.5 already enforce for images.
 - Do not add a v2 AI-driven planner. Music and ambience remain deterministic
   and reuse existing channel/delivery/environment signals.
+- Extend `_SFX_STORY_KEYWORD_TEMPLATES`/`_SFX_STORY_KEYWORD_TRIGGERS` (never
+  fork a second table) when a new recurring, unambiguous, sound-producing
+  concept is identified in a future review — same discipline as v1's own
+  motif table. Keep new trigger words conservative (specific/multi-word
+  over bare common words) to avoid the same false-positive class this
+  section's own guard test protects against.
 - Do not implement the `composition_plan`/precise-duration music path
   speculatively — see the Phase 7 scope note above.
 - Callers must use `generate_sound_effect_cached()`, not
@@ -6055,9 +6116,13 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   never creates synthetic beats and never touches audio/subtitle timing; a
   terminal beat with no later beat to absorb the remainder is exempt. Each
   shortening is now clamped so the receiving beat always keeps at least
-  `_HOLD_CAP_MIN_REMAINING_SPAN_MS` (1000 ms, raised from 500 — live-canary
+  `_HOLD_CAP_MIN_REMAINING_SPAN_MS` (1500 ms — raised from 500 — live-canary
   review, 2026-08-10: a receiving beat clamped to the bare 500 ms minimum
-  still read as an accidental flash cut once actually watched, not an edit)
+  still read as an accidental flash cut once actually watched, not an edit
+  — then raised again from 1000 to 1500, operator review, content
+  90f2cbcd-74a9-401e-a17f-f75c1113253d: real human review independently
+  flagged two beats this floor produced in the same video as "micro-cuts...
+  register almost as flashes," the identical finding recurring one step up)
   of its own span — a defensive floor added alongside the revert so this
   cascading-collapse class of bug can't recur even if either cap is tuned
   again in the future; a clamp engaging is logged (`*_CASCADE_CLAMPED`),
@@ -10668,6 +10733,7 @@ STORYBOARD_HOOK_BEAT_SPLIT_FAILED
 SHORT_VISUAL_HOLD_CAP_FORCED_DESPITE_REAL_ANCHOR
 AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT
 STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END
+AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC
 ```
 
 Rules:

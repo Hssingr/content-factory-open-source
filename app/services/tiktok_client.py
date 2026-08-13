@@ -327,6 +327,10 @@ def init_video_upload(
             "disable_duet": disable_duet,
             "disable_comment": disable_comment,
             "disable_stitch": disable_stitch,
+            # Every video produced by Content Factory is AI-generated. TikTok
+            # uses this flag to apply its creator-labelled AI disclosure to
+            # the published post.
+            "is_aigc": True,
         },
         "source_info": {
             "source": "FILE_UPLOAD",

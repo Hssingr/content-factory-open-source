@@ -112,6 +112,7 @@ class TestInitVideoUpload(unittest.TestCase):
         sent_body = kwargs["json"]
         self.assertEqual(sent_body["post_info"]["title"], "caption text")
         self.assertEqual(sent_body["post_info"]["privacy_level"], "SELF_ONLY")
+        self.assertIs(sent_body["post_info"]["is_aigc"], True)
         self.assertEqual(sent_body["source_info"], {
             "source": "FILE_UPLOAD", "video_size": 1000, "chunk_size": 1000, "total_chunk_count": 1,
         })

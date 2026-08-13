@@ -104,33 +104,36 @@ class ExtendRealAnchorsToSentenceEndSyntheticTest(unittest.TestCase):
         # real production run showed an unclamped extension push the next
         # (fallback) beat's start PAST its own already-fixed end, inverting
         # it ("Section 22: end <= start (81784 <= 82540)") and failing the
-        # entire render. beat 1's own original span here (1500ms) is
+        # entire render. beat 1's own original span here (2000ms) is
         # narrower than the natural extension would need (1200ms, from
-        # door_end=1200 to quietly_end=2400) once the 1000ms floor is
-        # reserved — the extension must stop short of the full sentence end
-        # rather than invert beat 1.
+        # door_end=1200 to quietly_end=2400) once the 1500ms floor
+        # (`_HOLD_CAP_MIN_REMAINING_SPAN_MS`) is reserved — the extension
+        # must stop short of the full sentence end rather than invert beat 1.
         voice_script = "He opened the door and stepped inside quietly. Then he stopped."
         pairs = self._sentence_pairs()
         wt = _whisper_words(pairs)
         door_end = pairs[3][2]  # 1200
         sections = [
             _section(0, 0, door_end, missing=False),
-            _section(1, door_end, door_end + 1500, missing=True),  # narrow: 2700
+            _section(1, door_end, door_end + 2000, missing=True),  # narrow: 3200
         ]
         extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
         self.assertEqual(extended[0]["audio_end_ms"], extended[1]["audio_start_ms"])
         self.assertGreater(extended[0]["audio_end_ms"], extended[0]["audio_start_ms"])
         self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
-        # Beat 1 must keep at least the 1000ms floor, never less.
-        self.assertGreaterEqual(
-            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1000,
+        # Beat 1 must keep exactly the 1500ms floor, never less — an exact
+        # assertion (not just ">= 1000") so a future accidental revert of
+        # the floor constant itself would be caught here.
+        self.assertEqual(
+            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1500,
         )
         # The clamp must have actually engaged (extension stopped short of
         # the full natural sentence end at 2400).
         self.assertLess(extended[0]["audio_end_ms"], 2400)
+        self.assertEqual(extended[0]["audio_end_ms"], 1700)
 
     def test_no_extension_when_next_beat_has_no_room_at_all(self):
-        # beat 1's own original span (300ms) is already below the 1000ms
+        # beat 1's own original span (300ms) is already below the 1500ms
         # floor — there is no room to extend into it at all, so beat 0 must
         # be left completely unchanged.
         voice_script = "He opened the door and stepped inside quietly. Then he stopped."
@@ -296,24 +299,25 @@ class RealContent464d920bRegressionTest(unittest.TestCase):
         # discovery" narration — independently flagged by a fresh ChatGPT
         # review as an over-edited sequence. Beat 17's own real end (67348)
         # is itself only 2000ms past its start — narrower than the full
-        # natural extension (2232ms) would need once the 1000ms floor is
-        # reserved, so this same real content was ALSO a live inversion risk
-        # (the exact class of bug that failed content 90f2cbcd) — the min-
-        # remaining-span clamp correctly stops the extension short instead.
+        # natural extension (2232ms) would need once the 1500ms floor
+        # (`_HOLD_CAP_MIN_REMAINING_SPAN_MS`) is reserved, so this same real
+        # content was ALSO a live inversion risk (the exact class of bug
+        # that failed content 90f2cbcd) — the min-remaining-span clamp
+        # correctly stops the extension short instead.
         sections = [
             _section(16, 64340, 65348, missing=False),
             _section(17, 65348, 67348, missing=True),
         ]
         extended = _extend_real_anchors_to_sentence_end(sections, voice_script, wt, "en")
 
-        # Beat 16 extends as far as it safely can — up to 1000ms before
-        # beat 17's own real end (67348 - 1000 = 66348) — rather than all
+        # Beat 16 extends as far as it safely can — up to 1500ms before
+        # beat 17's own real end (67348 - 1500 = 65848) — rather than all
         # the way to the full sentence end (67580), which would have
         # inverted beat 17.
-        self.assertEqual(extended[0]["audio_end_ms"], 66348)
-        self.assertEqual(extended[1]["audio_start_ms"], 66348)
-        self.assertGreaterEqual(
-            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1000,
+        self.assertEqual(extended[0]["audio_end_ms"], 65848)
+        self.assertEqual(extended[1]["audio_start_ms"], 65848)
+        self.assertEqual(
+            extended[1]["audio_end_ms"] - extended[1]["audio_start_ms"], 1500,
         )
         self.assertGreater(extended[1]["audio_end_ms"], extended[1]["audio_start_ms"])
 

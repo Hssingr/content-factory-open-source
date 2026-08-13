@@ -304,6 +304,121 @@ def plan_sfx_prompt(motif: str, beat_intensity: str) -> str:
     return tier.get(beat_intensity or "medium", "")
 
 
+# Live-canary fix (operator review, content 90f2cbcd-74a9-401e-a17f-f75c1113253d):
+# "object"/"other" are v1's two catch-all motifs — every real object in a
+# story (a printing press, a stack of banknotes, a lake, a stamp) collapses
+# onto the same two generic templates ("a heavy object dropping..." / "an
+# object being set down..."), which reads as a repetitive, disconnected
+# "generic transition hit" rather than a sound tied to what the beat is
+# actually depicting. TikTok's own audio guidance treats sound/voiceover/
+# effects as attention and retention tools, not decoration — a cue that
+# could belong to any beat in any story fails that bar.
+#
+# This table is a deterministic, keyword-driven REFINEMENT of the existing
+# object/other lookup, not a replacement for it and not a v2 AI planner
+# (this module's own Decision 13 rule, above `plan_sfx_prompt()`, still
+# holds — no AI call here either). It only ever engages for `object`/`other`
+# motif beats and only when the beat's own `flux_prompt`/`visual_intent`
+# names one of these concrete, sound-producing concepts — the five
+# structural motifs (doorway/corridor/clock/phone/screen) already have a
+# reliable, specific sound and are never second-guessed by this table.
+# Extend this table (never fork a second one) when a new recurring,
+# unambiguous, sound-producing concept is identified in a future review.
+_SFX_STORY_KEYWORD_TEMPLATES: dict[str, dict[str, str]] = {
+    "printing_press": {
+        "high":   "an industrial printing press slamming and clanking loudly at full speed",
+        "medium": "a printing press operating steadily with rhythmic mechanical clunks",
+        "low":    "a printing press idling with a faint mechanical hum",
+    },
+    "paper": {
+        "high":   "a thick stack of paper slapping down and riffling loudly",
+        "medium": "papers being shuffled and stacked with a steady rustle",
+        "low":    "a soft rustle of paper",
+    },
+    "stamp": {
+        "high":   "a heavy rubber stamp thudding down hard onto paper repeatedly",
+        "medium": "a rubber stamp pressing down onto paper with a firm thud",
+        "low":    "a single soft stamp press onto paper",
+    },
+    "machinery": {
+        "high":   "heavy industrial machinery clanking and grinding at full operation",
+        "medium": "machinery humming and clicking steadily",
+        "low":    "a faint distant machinery hum",
+    },
+    "cash_handling": {
+        "high":   "a thick wad of banknotes being riffled and slapped down forcefully",
+        "medium": "banknotes being counted and stacked with a steady riffle",
+        "low":    "a soft riffle of banknotes",
+    },
+    "water_impact": {
+        "high":   "a heavy splash as a large object plunges into deep water",
+        "medium": "water sloshing and rippling steadily",
+        "low":    "a faint lap of water",
+    },
+}
+
+# Keyword/phrase (base, singular form only — see _plural_aware_phrase_pattern
+# below) -> concept. Deliberately conservative: unambiguous terms only (no
+# bare "press"/"water"/"money", which would false-positive on unrelated
+# scenes — "under pressure", a rainy street, a metaphor). Same accepted
+# false-positive/negative tradeoff as every other deterministic keyword
+# table in this codebase (§7.9/§11.4's own documented convention).
+_SFX_STORY_KEYWORD_TRIGGERS: dict[str, tuple[str, ...]] = {
+    "printing_press": ("printing press", "printing plate"),
+    "paper": ("paper", "document", "newspaper", "ledger", "manuscript"),
+    "stamp": ("stamp", "stamping", "inspect", "inspecting", "inspection"),
+    "machinery": ("machinery", "machine", "gear", "engine", "mechanism", "cog"),
+    "cash_handling": ("banknote", "currency", "cash", "bill", "pound note", "coin"),
+    "water_impact": ("lake", "river", "splash", "splashing", "submerge", "plunge", "plunging"),
+}
+
+
+def _plural_aware_phrase_pattern(phrase: str) -> str:
+    """Word-boundary regex source for a keyword or short phrase, tolerant of
+    a trailing "s"/"es" on the LAST word only ("printing press" also matches
+    "printing presses"). Same convention as flux_generator.py's
+    `_plural_aware_keyword_pattern` — a real live-canary fix in that module
+    (plural forms silently missed a whole keyword class) extended here to
+    cover multi-word phrases, which that single-word helper doesn't handle.
+    """
+    words = phrase.split()
+    parts = [re.escape(w) for w in words[:-1]]
+    parts.append(re.escape(words[-1]) + "(?:e?s)?")
+    return r"\b" + r"\s+".join(parts) + r"\b"
+
+
+_SFX_STORY_KEYWORD_RES: dict[str, "re.Pattern[str]"] = {
+    concept: re.compile(
+        "|".join(_plural_aware_phrase_pattern(w) for w in words), re.IGNORECASE,
+    )
+    for concept, words in _SFX_STORY_KEYWORD_TRIGGERS.items()
+}
+# Motifs this refinement is allowed to override — the two generic catch-alls.
+# The five structural motifs (doorway/corridor/clock/phone/screen) keep
+# their existing, reliable v1 sound unconditionally.
+_SFX_STORY_KEYWORD_MOTIFS = frozenset({"object", "other"})
+
+
+def plan_story_specific_sfx_prompt(beat: dict, beat_intensity: str) -> str:
+    """Deterministic keyword refinement of the generic object/other SFX
+    templates — see the module comment above `_SFX_STORY_KEYWORD_TEMPLATES`.
+
+    Returns `""` (never `None`) when the beat's motif isn't one of the two
+    catch-alls this refinement applies to, or when no concept keyword is
+    found in the beat's own `flux_prompt`/`visual_intent` text. Checked in
+    a fixed table-iteration order (Python dict order = definition order) —
+    the first matching concept wins; a beat naming more than one concept is
+    an accepted, rare edge case, not specially resolved.
+    """
+    if str(beat.get("motif") or "") not in _SFX_STORY_KEYWORD_MOTIFS:
+        return ""
+    text = f"{beat.get('flux_prompt', '')} {beat.get('visual_intent', '')}"
+    for concept, pattern in _SFX_STORY_KEYWORD_RES.items():
+        if pattern.search(text):
+            return _SFX_STORY_KEYWORD_TEMPLATES[concept].get(beat_intensity or "medium", "")
+    return ""
+
+
 _INTENSITY_RANK: dict[str, int] = {"high": 2, "medium": 1, "low": 0}
 
 # Live-canary fix (content 254c2605-c5e6-494f-b15e-9d8e52b1558e): a real
@@ -439,9 +554,22 @@ def plan_sfx_cues_for_beats(beats: list[dict]) -> list[dict]:
                 new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
             )
         else:
-            new_beat["sfx_prompt"] = plan_sfx_prompt(
-                new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+            story_prompt = plan_story_specific_sfx_prompt(
+                new_beat, new_beat.get("beat_intensity", ""),
             )
+            if story_prompt:
+                new_beat["sfx_prompt"] = story_prompt
+                logger.info(
+                    "AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC beat_order=%s motif=%s "
+                    "intensity=%s prompt=%s",
+                    new_beat.get("section_order", new_beat.get("beat_order")),
+                    new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+                    story_prompt,
+                )
+            else:
+                new_beat["sfx_prompt"] = plan_sfx_prompt(
+                    new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+                )
         new_beat.setdefault("sfx_local_path", "")
         new_beat.setdefault("sfx_duration_ms", 0)
         planned.append(new_beat)

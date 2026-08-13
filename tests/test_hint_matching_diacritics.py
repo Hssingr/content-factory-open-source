@@ -52,6 +52,51 @@ class TestNormalizeForMatchingFoldsDiacritics(unittest.TestCase):
         )
 
 
+class TestNormalizeForMatchingEnglishNumberExpansion(unittest.TestCase):
+    """Live-canary fix, content 90f2cbcd-74a9-401e-a17f-f75c1113253d:
+    num2words' English cardinal form inserts "and" ("one hundred AND
+    thirty-two"), but this pipeline's own narration scripts routinely write
+    the same number without it ("one hundred thirty-two") — a real
+    hint-locating call for a beat-split mechanism failed to find an exact
+    match purely because of this one extra token. English-only fix — other
+    supported languages either don't have the equivalent word (French,
+    German) or require it grammatically (Portuguese's "e"), confirmed
+    directly against the installed num2words library, not assumed.
+    """
+
+    def test_three_digit_number_matches_script_convention_without_and(self):
+        self.assertEqual(
+            normalize_for_matching("132 million", "en"),
+            normalize_for_matching("one hundred thirty-two million", "en"),
+        )
+
+    def test_and_is_removed_from_the_expansion(self):
+        self.assertNotIn("and", normalize_for_matching("132", "en"))
+
+    def test_year_form_expansion_is_unaffected(self):
+        # The [1000, 2099] year-form branch never produced "and" to begin
+        # with — this must stay byte-identical.
+        self.assertEqual(
+            normalize_for_matching("1984", "en"),
+            ["nineteen", "eighty", "four"],
+        )
+
+    def test_portuguese_grammatically_required_e_is_preserved(self):
+        # Portuguese's "e" is not the same kind of optional stylistic
+        # connector English "and" is — confirmed directly against num2words
+        # ("cento e trinta e dois") — so this fix must not touch it.
+        self.assertIn("e", normalize_for_matching("132", "pt"))
+
+    def test_french_and_german_unaffected(self):
+        # Neither language inserts an equivalent connector for this number
+        # via num2words — this is a regression guard that the English-only
+        # scoping doesn't accidentally change their (already correct)
+        # output.
+        self.assertEqual(normalize_for_matching("132", "fr"), normalize_for_matching("132", "fr"))
+        self.assertNotIn("et", normalize_for_matching("132", "fr"))
+        self.assertNotIn("und", normalize_for_matching("132", "de"))
+
+
 def _transcript(words: list[str], word_ms: int = 400) -> list[dict]:
     return [
         {"word": w, "start": i * word_ms / 1000.0, "end": (i + 1) * word_ms / 1000.0}

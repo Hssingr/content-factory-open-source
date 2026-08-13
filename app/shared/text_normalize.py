@@ -104,7 +104,23 @@ def _expand_number(digit_str: str, lang: str) -> str:
         # Spoken-year form for dates in range [1000, 2099]
         if 1000 <= n <= 2099:
             return num2words(n, lang=lang, to="year")
-        return num2words(n, lang=lang)
+        expanded = num2words(n, lang=lang)
+        if lang == "en":
+            # Live-canary fix (content 90f2cbcd-74a9-401e-a17f-f75c1113253d):
+            # num2words' English cardinal form inserts "and" ("one hundred
+            # AND thirty-two"), a real production script wrote the same
+            # number as "one hundred thirty-two" (no "and") — the same,
+            # entirely standard way this pipeline's own narration scripts
+            # write numbers throughout. That single extra token broke an
+            # exact contiguous hint match against the real script text.
+            # "and" is a stylistic choice in written/spoken English (often
+            # dropped, as this codebase's own scripts do), unlike e.g.
+            # Portuguese's grammatically-required "e" in the equivalent
+            # position (confirmed directly, not assumed) — so this strip is
+            # deliberately English-only, not applied to every language.
+            expanded = re.sub(r"\band\b", "", expanded)
+            expanded = _SPACE_RE.sub(" ", expanded).strip()
+        return expanded
     except Exception:
         logger.debug("num2words expansion failed for %r lang=%s", digit_str, lang)
         return digit_str

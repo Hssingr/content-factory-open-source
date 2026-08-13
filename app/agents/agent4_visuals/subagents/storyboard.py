@@ -1075,6 +1075,250 @@ def _extend_real_anchors_to_sentence_end(
     return result
 
 
+# Live-canary fix (operator review, content 90f2cbcd-74a9-401e-a17f-f75c1113253d):
+# a fallback beat with no real anchor of its own can end up holding one
+# static image across the entire gap between two real anchors — a real
+# production run held one image for 8.92s across three distinct narrated
+# ideas ("the prisoners crack it all," "8 million fake notes by 1945," "132
+# million pounds") because the storyboard never generated separate,
+# matchable beats for that much narration. `_apply_visual_hold_cap()`
+# already detected this exact beat as over its cap and logged
+# `*_SKIPPED_REAL_ANCHOR` — it correctly declined to shorten it (the next
+# beat is a real anchor the round-4 fix protects), but left the beat itself
+# untouched. This is not a hold-cap tuning problem — the same class of
+# finding as `_split_bundled_hook_beats()` above, generalized past the hook
+# window: no cap policy can turn one beat into the two-to-four images this
+# much real, multi-sentence narration needs. A fallback beat is always a
+# safe target for this (unlike a real anchor, which is usually one
+# legitimate continuous idea — see the round-4/ChatGPT-endorsed "don't
+# shorten a long real-anchored hold just because it's long" finding).
+_LONG_FALLBACK_SPLIT_MIN_SENTENCES = 2
+_LONG_FALLBACK_SPLIT_TARGET_MS_PER_BEAT = 3000
+_LONG_FALLBACK_SPLIT_MAX_SUB_BEATS = 4
+_LONG_FALLBACK_SPLIT_CONTINUATION_FRAMING = (
+    "This exact narration span was originally covered by a single storyboard "
+    "beat that held one static image far too long, hurting viewer retention. "
+    "Split it into one beat per distinct action or idea in this span — do "
+    "not merge multiple actions into one beat, and do not re-describe "
+    "narration outside this span."
+)
+
+
+# How many real Whisper words (from each end of a span) to use as a probe
+# when recovering that span's real, PUNCTUATED text from voice_script — a
+# whisper-derived span has no punctuation of its own (Whisper strips it),
+# so sentence-counting requires locating the equivalent, punctuated
+# voice_script excerpt, not splitting the raw transcript words directly.
+_LONG_FALLBACK_SPLIT_PROBE_WORDS = 5
+
+
+def _real_punctuated_span_text(
+    start_ms: int,
+    end_ms: int,
+    flat: list[tuple[str, str, int, int]],
+    words: list[str],
+    norm_tokens: list[str],
+    token_word_idx: list[int],
+    language: str,
+) -> str:
+    """Recover the real, punctuated ``voice_script`` text for a time span
+    whose only known content is unpunctuated real Whisper words.
+
+    Probes the first/last few real Whisper words spoken during
+    ``[start_ms, end_ms)`` (via ``_words_in_ms_span`` — the same function
+    every fallback beat already uses for its own ``script_text``) and
+    locates each probe in ``voice_script``'s own tokens (forward-only,
+    monotonic — same shape as every other hint-locating mechanism in this
+    module). Returns ``""`` if either probe can't be located — the caller
+    treats that as "nothing to split," never a guess.
+    """
+    span_words = _words_in_ms_span(flat, start_ms, end_ms).split()
+    if len(span_words) < 2:
+        return ""
+    start_probe = " ".join(span_words[:_LONG_FALLBACK_SPLIT_PROBE_WORDS])
+    end_probe = " ".join(span_words[-_LONG_FALLBACK_SPLIT_PROBE_WORDS:])
+    start_located = _locate_hint_in_tokens(start_probe, 0, norm_tokens, token_word_idx, language)
+    if start_located is None:
+        return ""
+    span_start_word = start_located[0]
+    end_located = _locate_hint_in_tokens(
+        end_probe, start_located[2], norm_tokens, token_word_idx, language,
+    )
+    if end_located is None:
+        return ""
+    span_end_word = max(end_located[1], span_start_word + 1)
+    return " ".join(words[span_start_word:span_end_word])
+
+
+def _interpolate_sub_beat_boundaries(
+    beats: list[dict], start_ms: int, end_ms: int,
+) -> list[tuple[int, int]]:
+    """Divide ``[start_ms, end_ms)`` across ``beats``, weighted by each
+    beat's own ``suggested_duration_sec`` — the identical weighted-
+    proportional scheme ``_resolve_boundaries()``'s own inner
+    ``_interpolate()`` already uses elsewhere in this file, so a split
+    beat's internal boundaries follow the exact same, already-proven-correct
+    math as every other interpolated span in this module. The outer
+    ``[start_ms, end_ms)`` bound is never widened, so this can never produce
+    an inverted or out-of-range span regardless of the sub-beats' own
+    suggested durations.
+    """
+    if not beats:
+        return []
+    weights = [_suggested_ms(b) for b in beats]
+    total = sum(weights) or 1.0
+    span = max(end_ms - start_ms, 0)
+    acc = 0.0
+    starts = [start_ms]
+    for w in weights:
+        acc += w
+        starts.append(start_ms + span * (acc / total))
+    return [
+        (int(round(starts[i])), int(round(starts[i + 1])))
+        for i in range(len(beats))
+    ]
+
+
+def _split_long_fallback_beats(
+    sections: list[dict],
+    voice_script: str,
+    whisper_transcript: list[dict],
+    *,
+    channel,
+    script_format: str,
+    visual_style: str,
+    image_style: str,
+    continuity_line: str,
+    language: str,
+    max_hold_ms: int,
+    content_id: str | None = None,
+) -> list[dict]:
+    """Split a fallback beat whose final resolved hold exceeds
+    ``max_hold_ms`` into two-to-four beats, when its own real narration span
+    — recovered as real, PUNCTUATED text from ``voice_script`` via
+    ``_real_punctuated_span_text()`` (raw Whisper words carry no punctuation,
+    so sentence-counting can't run on them directly) — contains at least
+    ``_LONG_FALLBACK_SPLIT_MIN_SENTENCES`` sentences.
+
+    Deterministic trigger, not a quality judgment: only fires on a beat
+    ``_apply_visual_hold_cap()`` already flagged as over-cap-but-protected
+    (``script_text_missing`` true and duration over the same ``max_hold_ms``
+    that function was called with) — never on a real anchor, which is
+    usually one legitimate continuous idea (see the round-4 fix's own
+    "don't shorten a long real-anchored hold just because it's long"
+    finding, independently endorsed by a fresh review). A single scoped
+    ``generate_storyboard_batch()`` call requests one beat per detected
+    sentence (capped at `_LONG_FALLBACK_SPLIT_MAX_SUB_BEATS`); the new
+    beats' own time boundaries are assigned by proportional interpolation
+    within the ORIGINAL beat's already-correct `[start_ms, end_ms)` span
+    (never re-matched against Whisper — that span's outer bound is already
+    trustworthy, bounded by the real neighboring anchors), so this can never
+    produce an invalid or inverted section regardless of what the scoped
+    call returns. A failed or empty call, or a span with too few sentences,
+    leaves the original beat completely unchanged — never fatal.
+    """
+    if not sections:
+        return sections
+    flat = _flatten_transcript(whisper_transcript)
+    if not flat:
+        return sections
+    words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, language)
+    if not words:
+        return sections
+
+    result: list[dict] = []
+    next_order = 0
+
+    def _append(section: dict) -> None:
+        nonlocal next_order
+        result.append({**section, "beat_order": next_order, "section_order": next_order})
+        next_order += 1
+
+    for section in sections:
+        start_ms = int(section.get("audio_start_ms", 0))
+        end_ms = int(section.get("audio_end_ms", 0))
+        duration_ms = end_ms - start_ms
+        if not section.get("script_text_missing") or duration_ms <= max_hold_ms:
+            _append(section)
+            continue
+
+        span_text = _real_punctuated_span_text(
+            start_ms, end_ms, flat, words, norm_tokens, token_word_idx, language,
+        )
+        sentences = [s for s in split_sentences(span_text) if s.strip()]
+        if len(sentences) < _LONG_FALLBACK_SPLIT_MIN_SENTENCES:
+            _append(section)
+            continue
+
+        target_beat_count = max(
+            2,
+            min(
+                round(duration_ms / _LONG_FALLBACK_SPLIT_TARGET_MS_PER_BEAT),
+                _LONG_FALLBACK_SPLIT_MAX_SUB_BEATS,
+            ),
+        )
+        logger.warning(
+            "STORYBOARD_LONG_FALLBACK_BEAT_FLAGGED content_id=%s beat_order=%s "
+            "duration_ms=%d sentences=%d span=%r",
+            content_id or "unknown", section.get("beat_order"), duration_ms,
+            len(sentences), span_text[:160],
+        )
+        try:
+            split_storyboard, split_usage, _diag = generate_storyboard_batch(
+                segment_label="[LONG FALLBACK SPAN]",
+                segment_text=span_text,
+                segment_index=1,
+                segment_count=1,
+                channel=channel,
+                script_format=script_format,
+                previous_segment_summary="",
+                target_beat_count=target_beat_count,
+                visual_style=visual_style,
+                image_style=image_style,
+                continuity_line=continuity_line,
+                continuation_framing=_LONG_FALLBACK_SPLIT_CONTINUATION_FRAMING,
+            )
+        except Exception as exc:
+            logger.warning(
+                "STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED content_id=%s beat_order=%s "
+                "reason=call_failed error=%s",
+                content_id or "unknown", section.get("beat_order"), exc,
+            )
+            _append(section)
+            continue
+
+        split_beats = _normalize_beat_order(split_storyboard.get("beats") or [])
+        if not split_beats:
+            logger.warning(
+                "STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED content_id=%s beat_order=%s "
+                "reason=no_beats_returned",
+                content_id or "unknown", section.get("beat_order"),
+            )
+            _append(section)
+            continue
+
+        boundaries = _interpolate_sub_beat_boundaries(split_beats, start_ms, end_ms)
+        logger.info(
+            "STORYBOARD_LONG_FALLBACK_BEAT_SPLIT content_id=%s beat_order=%s duration_ms=%d "
+            "into=%d beats output_tokens=%s",
+            content_id or "unknown", section.get("beat_order"), duration_ms,
+            len(split_beats), split_usage.get("output_tokens", 0),
+        )
+        for split_beat, (sub_start, sub_end) in zip(split_beats, boundaries):
+            sub_text = _words_in_ms_span(flat, sub_start, sub_end)
+            new_section = _build_beat_section(
+                {
+                    **split_beat,
+                    "script_text_source": "split_fallback_span_text",
+                    "script_text_missing": True,
+                },
+                0, sub_start, sub_end, sub_text,
+            )
+            _append(new_section)
+
+    return result
+
+
 def split_into_beats(
     voice_script: str,
     duration_ms: int,
@@ -1496,7 +1740,7 @@ def split_into_beats(
     # Last-line frozen-frame guarantee: even if a bad
     # anchor slips past the proximity window AND the span sanity check, no
     # non-terminal beat may hold one image beyond the configured ceiling.
-    return _apply_visual_hold_cap(
+    capped = _apply_visual_hold_cap(
         mapped,
         max_hold_ms=_hold_cap_ms,
         content_id=content_id,
@@ -1508,6 +1752,19 @@ def split_into_beats(
         ),
         hook_window_ms=_SHORT_VISUAL_HOOK_WINDOW_MS if is_short_episode else 0,
         hook_hold_ms=_SHORT_VISUAL_HOOK_MAX_HOLD_MS if is_short_episode else None,
+    )
+
+    # Live-canary fix (operator review, content 90f2cbcd): a fallback beat
+    # the hold cap above already flagged as over-cap-but-protected (its next
+    # neighbor is a real anchor) gets one scoped split attempt instead of
+    # being left as a single, potentially multi-sentence static hold — see
+    # _split_long_fallback_beats()'s own docstring.
+    return _split_long_fallback_beats(
+        capped, voice_script, whisper_transcript,
+        channel=channel, script_format=script_format,
+        visual_style=visual_style, image_style=image_style,
+        continuity_line=continuity_line, language=language,
+        max_hold_ms=_hold_cap_ms, content_id=content_id,
     )
 
 
@@ -3202,7 +3459,20 @@ def _apply_short_visual_hold_cap(
 # floor this codebase already uses elsewhere for the same "is this too
 # short to register as an intentional shot" judgment
 # (`settings.short_min_fallback_beat_hold_ms`, `INTENSITY_FLOOR_MS["high"]`).
-_HOLD_CAP_MIN_REMAINING_SPAN_MS = 1000
+#
+# Raised again, 1000 to 1500 (operator review, content
+# 90f2cbcd-74a9-401e-a17f-f75c1113253d): real human review independently
+# flagged BOTH beats this floor produced in the same video ("~80.8-81.8s and
+# ~91.1-92.1s — micro-cuts... these shots are so short that they register
+# almost as flashes") — one from `_extend_real_anchors_to_sentence_end()`'s
+# own clamp, one from this function's cascade clamp, both landing on exactly
+# 1000ms. This is the identical "still a flash cut" finding the 2026-08-10
+# review already made about the PRIOR floor (500ms), now recurring one step
+# up — real evidence that 1000ms is still too tight to read as a deliberate
+# shot, not an edit. Only this one shared constant changes; the sibling
+# floors it was aligned to above are a separate, not-yet-evidenced question
+# — do not raise them speculatively off this same finding.
+_HOLD_CAP_MIN_REMAINING_SPAN_MS = 1500
 
 # Live-canary fix (content 8087411a): inside the Short hook window, real-
 # anchor protection (below) still yields once a hold grows past this many

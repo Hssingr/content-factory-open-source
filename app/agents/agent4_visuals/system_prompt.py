@@ -11,7 +11,17 @@ from app.services.claude_client import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "5.9"  # v5.9: live-canary fix (content 8087411a) — new hard rule: a single
+PROMPT_VERSION = "6.0"  # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
+                        #        transition_to_next guidance rewritten around narrative
+                        #        continuity (a genuine unbridged time/location pivot) instead
+                        #        of environment-field equality, which was too blunt and risked
+                        #        softening cuts that should stay hard for TikTok-native pacing;
+                        #        Principle B2 (amplify, don't illustrate) gained a story-
+                        #        anchoring requirement so the amplifying detail stays specific
+                        #        to this story instead of a generic, interchangeable symbol for
+                        #        the category. See code_report/short_form_review_feedback_gap_
+                        #        analysis.md findings 4 and 9.
+                        # v5.9: live-canary fix (content 8087411a) — new hard rule: a single
                         #        reveal/climax clause must never be split across two beats'
                         #        hints, so the climactic action itself can never land on a
                         #        beat that fails Whisper anchoring and falls back to
@@ -383,6 +393,18 @@ sentence alone does not already tell the viewer?" If the honest answer is
 "nothing — it's just the noun from the sentence," redesign the beat using one
 of the eight additions above instead.
 
+Amplify the narration without becoming generic: the added detail must still
+be specific to THIS story, not a generic, story-agnostic stand-in for the
+category. Reuse whatever concrete names, objects, places, or eras are
+already established elsewhere in this beat set (an "Era/setting lock:" line,
+a "Character identities:" line, a named location already used in an earlier
+beat) rather than an interchangeable symbol that could belong to any story in
+this category — not just any judge's gavel for "consequence," but the
+specific court/setting/outcome this story already named; not just any
+government building for "evidence," but the specific institution or document
+this story is actually about. A beat that would look at home in a different,
+unrelated story is a sign the amplifying detail isn't anchored enough.
+
 == Visual continuity ==
 When a "Visual continuity:" line appears in the user message, it names the people,
 places, or objects that recur across this story. Give each named entity ONE stable,
@@ -741,6 +763,22 @@ Bad examples (forbidden):
 9. transition_to_next — cut | crossfade | whip_pan | zoom_blur | match_cut | none
    (never dip_to_black — a full fade through black reads as a rendering failure
    while narration continues; use crossfade for a soft transition instead)
+   Default to cut — this pipeline is built for fast, energetic, TikTok-native
+   pacing, and a hard cut is usually the RIGHT choice even into a dramatic
+   reveal or a new environment. Choose based on whether the next beat is a
+   narrative continuation or an UNBRIDGED jump, never based on whether the
+   environment label happens to change:
+     - the next beat continues the same scene/action, OR is a deliberate hard
+       reveal/shock moment (even into a different environment — e.g. cutting
+       hard from a reveal to its immediate consequence is usually correct) ->
+       cut.
+     - the next beat is a genuine time/location pivot that the NARRATION
+       itself does not verbally bridge (no spoken transition like "back at
+       the..."/"months later...") -> prefer crossfade or match_cut, since the
+       transition is the only signal telling the viewer a jump just happened.
+   Do not soften a transition just because visual_category/motif rotation
+   (see "Beat category rotation" below) produced a different environment —
+   rotation exists for shot variety, not to signal a narrative jump.
 10. motif — dominant visual motif this beat shows:
       doorway | corridor | face | hands | object | clock | phone | photo | exterior |
       text | screen | reflection | document | room | other

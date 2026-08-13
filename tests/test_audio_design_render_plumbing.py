@@ -131,7 +131,14 @@ class BuildSfxCuesPropsTest(unittest.TestCase):
         result = _build_sfx_cues_props(FIXTURE_SFX_CUES)
         self.assertEqual(
             result,
-            [{"src": "cache/audio_design/content-x/sfx/door.mp3", "start_ms": 1000, "duration_ms": 800, "volume": 0.9}],
+            [{
+                "src": "cache/audio_design/content-x/sfx/door.mp3", "start_ms": 1000,
+                "duration_ms": 800, "volume": 0.9,
+                # Live-canary fix (prisoners/forgery counterfeiting review):
+                # defaults to "impact" — the pre-existing flat duck strength
+                # — when the caller-supplied cue dict carries no duck_class.
+                "duck_class": "impact",
+            }],
         )
 
     def test_multiple_cues_preserve_order(self) -> None:

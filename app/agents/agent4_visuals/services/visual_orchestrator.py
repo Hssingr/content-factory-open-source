@@ -43,6 +43,7 @@ from app.agents.agent4_visuals.subagents.storyboard import (
 )
 from app.agents.agent4_visuals.subagents.storyboard_validator import (
     validate_storyboard, repair_duplicate_flux_prompts,
+    force_split_group_composition_variation,
 )
 from app.agents.agent4_visuals.services.audio_design_planner import (
     generate_ambience_for_sections,
@@ -1008,6 +1009,20 @@ def _repair_duplicate_prompts(
     repaired, repairs = repair_duplicate_flux_prompts(
         beats, include_resolved=include_resolved, issues=issues,
     )
+
+    # Split-group composition rotation (live-canary fix, prisoners/forgery
+    # counterfeiting review) — runs unconditionally, independent of whether
+    # the generic Jaccard/near-duplicate check above happened to fire, for
+    # any beats sharing a `split_group_id` (i.e. sub-beats produced by
+    # `storyboard._split_long_fallback_beats()`). See
+    # `force_split_group_composition_variation()`'s own docstring for why a
+    # beat_order already varied above is skipped here.
+    already_varied = {repair["beat_order"] for repair in repairs}
+    repaired, group_repairs = force_split_group_composition_variation(
+        repaired, already_varied_orders=already_varied, include_resolved=include_resolved,
+    )
+    repairs = repairs + group_repairs
+
     if not repairs:
         logger.info(
             "DUPLICATE_PROMPT_REPAIR_OK content=%s language=%s beats=%d include_resolved=%s",
@@ -1875,4 +1890,9 @@ def _beat_extras(s: dict) -> dict:
         "sfx_prompt":       s.get("sfx_prompt", ""),
         "sfx_local_path":   s.get("sfx_local_path", ""),
         "sfx_duration_ms":  s.get("sfx_duration_ms", 0),
+        # Live-canary fix (prisoners/forgery counterfeiting review): "impact"
+        # or "texture" — lets the render layer duck the music/ambience bed
+        # per-cue instead of by one flat constant for every cue. See
+        # audio_design_planner._classify_sfx_duck_class().
+        "sfx_duck_class":   s.get("sfx_duck_class", ""),
     }

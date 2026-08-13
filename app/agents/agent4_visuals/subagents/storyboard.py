@@ -1100,7 +1100,16 @@ _LONG_FALLBACK_SPLIT_CONTINUATION_FRAMING = (
     "beat that held one static image far too long, hurting viewer retention. "
     "Split it into one beat per distinct action or idea in this span — do "
     "not merge multiple actions into one beat, and do not re-describe "
-    "narration outside this span."
+    "narration outside this span. Each new beat must ALSO use a distinct "
+    "camera framing/subject emphasis from every other beat in this split — "
+    "a wide shot of the process, a close-up of the object or hands, a "
+    "different angle on the same scene, a detail no other beat shows. A "
+    "continuous physical process (e.g. printing, then inspecting, then "
+    "stacking) still shares one visual subject across all of its actions, "
+    "so a distinct ACTION is not enough on its own — three near-identical "
+    "close-ups of the same object from the same angle is exactly the "
+    "'visually indistinguishable' failure this split exists to fix, even "
+    "when each one describes a different verb."
 )
 
 
@@ -1304,6 +1313,7 @@ def _split_long_fallback_beats(
             content_id or "unknown", section.get("beat_order"), duration_ms,
             len(split_beats), split_usage.get("output_tokens", 0),
         )
+        split_group_id = f"split_{section.get('beat_order')}"
         for split_beat, (sub_start, sub_end) in zip(split_beats, boundaries):
             sub_text = _words_in_ms_span(flat, sub_start, sub_end)
             new_section = _build_beat_section(
@@ -1311,11 +1321,199 @@ def _split_long_fallback_beats(
                     **split_beat,
                     "script_text_source": "split_fallback_span_text",
                     "script_text_missing": True,
+                    "split_group_id": split_group_id,
                 },
                 0, sub_start, sub_end, sub_text,
             )
             _append(new_section)
 
+    return result
+
+
+# ── Dense real-anchored beat-run consolidation (live-canary fix, prisoners/
+# forgery counterfeiting review) ────────────────────────────────────────────
+# A qualifying "dense run" is 3+ consecutive beats each individually holding
+# under this ceiling — regardless of whether each one is a real Whisper
+# anchor or a fallback. `_drop_surplus_fallback_beats()` (above,
+# pre-timestamp-resolution) only ever thins a cluster of UNMATCHED beats
+# packed into too small a real span; a run of correctly-matched, real-
+# anchored beats — exactly what a fast, clause-per-sentence narration
+# passage with every hint successfully located produces — was never
+# eligible for any thinning at all, no matter how choppy the resulting cut
+# rate. The storyboard prompt already asks Claude not to over-segment a fast
+# passage (see the "== Hard rules ==" section), but that is a request, not
+# an enforced invariant — this is the deterministic backstop.
+_DENSE_RUN_MIN_BEATS = 3
+_DENSE_RUN_PER_BEAT_CEILING_MS = 1_600
+_DENSE_RUN_TARGET_HOLD_MS = 1_900
+
+
+def _consolidate_dense_beat_runs(
+    sections: list[dict],
+    *,
+    content_id: str | None = None,
+) -> list[dict]:
+    """Merge a run of very short, densely-packed beats into fewer, longer ones.
+
+    Scans for maximal runs of ``_DENSE_RUN_MIN_BEATS`` or more consecutive
+    beats each individually under ``_DENSE_RUN_PER_BEAT_CEILING_MS``. A
+    qualifying run is thinned to as many beats as its own real
+    ``[run_start_ms, run_end_ms)`` span can support at roughly
+    ``_DENSE_RUN_TARGET_HOLD_MS`` each — survivors chosen by the same
+    evenly-spaced-index selection ``_drop_surplus_fallback_beats()`` already
+    uses, and the run's full span is then redistributed across just the
+    survivors via ``_interpolate_sub_beat_boundaries()`` (weighted by each
+    survivor's own ``suggested_duration_sec`` — the same proportional scheme
+    every other beat-boundary redistribution in this module already uses),
+    so no gap or overlap can result regardless of the survivors' own
+    weights. Dropped beats' images are discarded; a survivor's own
+    ``flux_prompt``/hints are otherwise untouched — this only changes how
+    much of the run's real timeline each survivor covers.
+
+    A run whose own span already gives every member at least
+    ``_DENSE_RUN_TARGET_HOLD_MS`` is left alone (nothing to consolidate —
+    the beats are short by design, not overcrowded). Beats outside any
+    qualifying run pass through completely unchanged. ``beat_order``/
+    ``section_order`` are renumbered contiguously across the full output,
+    the same convention ``_drop_surplus_fallback_beats()`` uses.
+    """
+    n = len(sections)
+    if n < _DENSE_RUN_MIN_BEATS:
+        return sections
+
+    def _duration_ms(section: dict) -> int:
+        return int(section.get("audio_end_ms", 0)) - int(section.get("audio_start_ms", 0))
+
+    result: list[dict] = []
+    next_order = 0
+    consolidated_any = False
+    i = 0
+    while i < n:
+        j = i
+        while j < n and _duration_ms(sections[j]) < _DENSE_RUN_PER_BEAT_CEILING_MS:
+            j += 1
+        run_len = j - i
+
+        if run_len == 0:
+            # sections[i] itself is at/above the ceiling — not part of any run.
+            result.append({**sections[i], "beat_order": next_order, "section_order": next_order})
+            next_order += 1
+            i += 1
+            continue
+
+        if run_len < _DENSE_RUN_MIN_BEATS:
+            # A run of short beats too small to count as "dense" (fewer than
+            # _DENSE_RUN_MIN_BEATS) — copy straight through unchanged.
+            for k in range(i, j):
+                result.append({**sections[k], "beat_order": next_order, "section_order": next_order})
+                next_order += 1
+            i = j
+            continue
+
+        run_beats = sections[i:j]
+        run_start_ms = int(run_beats[0].get("audio_start_ms", 0))
+        run_end_ms = int(run_beats[-1].get("audio_end_ms", 0))
+        span_ms = max(run_end_ms - run_start_ms, 0)
+
+        if span_ms <= 0:
+            # Degenerate/not-yet-timestamped beats (e.g. a caller that has
+            # not run timestamp mapping yet) — nothing meaningful to
+            # redistribute. Leave the run untouched rather than collapsing
+            # it to a single zero-width beat.
+            for beat in run_beats:
+                result.append({**beat, "beat_order": next_order, "section_order": next_order})
+                next_order += 1
+            i = j
+            continue
+
+        keep_count = max(1, round(span_ms / _DENSE_RUN_TARGET_HOLD_MS))
+        if keep_count >= run_len:
+            # The run's own span already gives every beat reasonable room —
+            # these are legitimately short beats spread over enough time,
+            # not a rapid-fire cluster. Leave the run untouched.
+            for beat in run_beats:
+                result.append({**beat, "beat_order": next_order, "section_order": next_order})
+                next_order += 1
+            i = j
+            continue
+
+        step = run_len / keep_count
+        keep_local = sorted({min(int(round(k * step)), run_len - 1) for k in range(keep_count)})
+        survivors = [run_beats[local] for local in keep_local]
+        boundaries = _interpolate_sub_beat_boundaries(survivors, run_start_ms, run_end_ms)
+
+        logger.warning(
+            "STORYBOARD_DENSE_BEAT_RUN_CONSOLIDATED content_id=%s run_beats=%d span_ms=%d "
+            "kept=%d dropped=%d beat_orders_dropped=%s",
+            content_id or "unknown", run_len, span_ms, len(survivors), run_len - len(survivors),
+            [b.get("beat_order") for local, b in enumerate(run_beats) if local not in keep_local],
+        )
+        consolidated_any = True
+
+        for survivor, (sub_start, sub_end) in zip(survivors, boundaries):
+            result.append({
+                **survivor,
+                "beat_order": next_order, "section_order": next_order,
+                "audio_start_ms": sub_start, "audio_end_ms": sub_end,
+            })
+            next_order += 1
+        i = j
+
+    return result if consolidated_any else sections
+
+
+# Reused for the terminal-beat floor below, mirroring `_HOLD_CAP_MIN_REMAINING_SPAN_MS`'s
+# own "never shrink a neighbor past this much of its own span" contract —
+# see `_apply_visual_hold_cap`'s module-level definition of that constant.
+_TERMINAL_BEAT_MIN_HOLD_MS = 2_000
+
+
+def _apply_terminal_beat_min_hold(
+    sections: list[dict],
+    *,
+    content_id: str | None = None,
+) -> list[dict]:
+    """Guarantee the LAST beat of a beat list holds at least
+    ``_TERMINAL_BEAT_MIN_HOLD_MS``.
+
+    ``INTENSITY_FLOOR_MS["high"]`` (1000ms) is the general minimum for any
+    beat — appropriate for a mid-video shock cut, but the terminal beat
+    carries the video's payoff and is the last thing a viewer sees; nothing
+    else in the pipeline gives it any elevated minimum (`_apply_visual_hold_cap()`
+    only ever protects against a beat running too LONG, and its own
+    docstring is explicit that a terminal beat left alone can only mean
+    "may remain above the cap," never a guarantee it holds long enough to
+    register). Shortens the SECOND-TO-LAST beat's own end to make room,
+    respecting the same minimum remaining span
+    (`_HOLD_CAP_MIN_REMAINING_SPAN_MS`) `_apply_visual_hold_cap()` already
+    enforces elsewhere in this file — never touches that beat's start, audio,
+    or subtitle timing, and is a no-op when there is no room to take from it
+    or the terminal beat already meets the floor.
+    """
+    if len(sections) < 2:
+        return sections
+    last = sections[-1]
+    last_start = int(last.get("audio_start_ms", 0))
+    last_end = int(last.get("audio_end_ms", 0))
+    if last_end - last_start >= _TERMINAL_BEAT_MIN_HOLD_MS:
+        return sections
+
+    prev = sections[-2]
+    prev_start = int(prev.get("audio_start_ms", 0))
+    prev_end = int(prev.get("audio_end_ms", 0))
+
+    wanted_prev_end = last_end - _TERMINAL_BEAT_MIN_HOLD_MS
+    new_prev_end = max(wanted_prev_end, prev_start + _HOLD_CAP_MIN_REMAINING_SPAN_MS)
+    if new_prev_end >= prev_end:
+        return sections  # no room to take from the previous beat at all
+
+    logger.info(
+        "TERMINAL_BEAT_MIN_HOLD_APPLIED content_id=%s original_hold_ms=%d new_hold_ms=%d",
+        content_id or "unknown", last_end - last_start, last_end - new_prev_end,
+    )
+    result = list(sections)
+    result[-2] = {**prev, "audio_end_ms": new_prev_end}
+    result[-1] = {**last, "audio_start_ms": new_prev_end}
     return result
 
 
@@ -1754,18 +1952,34 @@ def split_into_beats(
         hook_hold_ms=_SHORT_VISUAL_HOOK_MAX_HOLD_MS if is_short_episode else None,
     )
 
+    # Live-canary fix (prisoners/forgery counterfeiting review): a run of 3+
+    # consecutive beats each individually very short — real-anchored or
+    # fallback alike — reads as over-editing/choppy cutting with no
+    # deterministic backstop before this. Runs after the hold cap (which only
+    # ever protects against a beat being too LONG) and before the long-
+    # fallback split (which handles the opposite problem — one beat held too
+    # long) so the two mechanisms never fight over the same beats.
+    consolidated = _consolidate_dense_beat_runs(capped, content_id=content_id)
+
     # Live-canary fix (operator review, content 90f2cbcd): a fallback beat
     # the hold cap above already flagged as over-cap-but-protected (its next
     # neighbor is a real anchor) gets one scoped split attempt instead of
     # being left as a single, potentially multi-sentence static hold — see
     # _split_long_fallback_beats()'s own docstring.
-    return _split_long_fallback_beats(
-        capped, voice_script, whisper_transcript,
+    split_result = _split_long_fallback_beats(
+        consolidated, voice_script, whisper_transcript,
         channel=channel, script_format=script_format,
         visual_style=visual_style, image_style=image_style,
         continuity_line=continuity_line, language=language,
         max_hold_ms=_hold_cap_ms, content_id=content_id,
     )
+
+    # Live-canary fix (prisoners/forgery counterfeiting review): guarantee
+    # the LAST beat of the video — the payoff/ending image — always holds
+    # long enough to register, independent of whatever intensity tier or
+    # consolidation/splitting decision produced it. Must run last, after
+    # every other step that could change which beat ends up terminal.
+    return _apply_terminal_beat_min_hold(split_result, content_id=content_id)
 
 
 def _split_voice_script_into_segments(voice_script: str) -> list[tuple[str, str]]:
@@ -3386,6 +3600,17 @@ def _build_beat_section(beat: dict, index: int, start_ms: int, end_ms: int, scri
         CANONICAL_CHARACTER_DESCRIPTOR_KEY: list(
             beat.get(CANONICAL_CHARACTER_DESCRIPTOR_KEY, []) or []
         ),
+        # Live-canary fix (prisoners/forgery counterfeiting review): tags every
+        # sub-beat produced by `_split_long_fallback_beats()` with the id of
+        # the original over-cap beat it was split from. `"" ` (never set) for
+        # any beat that wasn't produced by a split. Consumed by
+        # `visual_orchestrator._repair_duplicate_prompts()` to force
+        # composition-slot variation across a split group unconditionally —
+        # these beats are known, by construction, to share subject matter
+        # (the same original narration span), so waiting for the generic
+        # Jaccard/near-duplicate check to happen to trip is not reliable
+        # enough on its own.
+        "split_group_id":       str(beat.get("split_group_id", "")),
     }
 
 

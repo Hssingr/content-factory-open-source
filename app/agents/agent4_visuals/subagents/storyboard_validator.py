@@ -1114,3 +1114,82 @@ def repair_duplicate_flux_prompts(
         repairs.append({"beat_order": order, "check": check, "variation": variation})
 
     return repaired, repairs
+
+
+def force_split_group_composition_variation(
+    beats: list[dict],
+    *,
+    already_varied_orders: frozenset | None = None,
+    include_resolved: bool = False,
+) -> tuple[list[dict], list[dict]]:
+    """Unconditionally vary composition across beats sharing one ``split_group_id``.
+
+    Live-canary fix (prisoners/forgery counterfeiting review): a beat split
+    by ``storyboard._split_long_fallback_beats()`` (an over-cap fallback beat
+    broken into several sub-beats, one per distinct action) is known, BY
+    CONSTRUCTION, to risk sharing visual subject matter with its siblings —
+    a continuous physical process (printing, then inspecting, then stacking)
+    still shares one subject (the press, the notes, the hands) across every
+    action. The generic duplicate repair above only engages when the
+    resulting prompts happen to trip the Jaccard/near-duplicate threshold,
+    which a differently-worded-but-still-visually-similar set of prompts can
+    survive. This function does not wait for that: every beat sharing a
+    ``split_group_id`` with 2+ members gets a guaranteed distinct
+    composition-slot variation, keeping the FIRST sub-beat's own natural
+    framing untouched (it is usually the best-matched of the group) and
+    skipping any beat ``already_varied_orders`` says the generic repair
+    already touched (never append the variation text twice to one prompt).
+
+    Same append-only, deterministic, no-AI-call contract as
+    ``repair_duplicate_flux_prompts()`` — reuses its ``composition_slot_variation()``
+    rotation so both mechanisms draw from one stable table.
+
+    Args:
+        beats: Full beat list, in beat_order sequence.
+        already_varied_orders: ``beat_order`` values the generic duplicate
+            repair already varied in this same pass — skipped here.
+        include_resolved: Same meaning as in ``repair_duplicate_flux_prompts()``.
+
+    Returns:
+        ``(repaired_beats, repairs)`` — mirrors ``repair_duplicate_flux_prompts()``'s
+        return shape; ``repairs`` entries use ``check="split_group_composition"``.
+    """
+    groups: dict[str, list[dict]] = {}
+    for beat in beats:
+        group_id = str(beat.get("split_group_id") or "")
+        if group_id:
+            groups.setdefault(group_id, []).append(beat)
+
+    if not any(len(members) >= 2 for members in groups.values()):
+        return beats, []
+
+    already = already_varied_orders or frozenset()
+    repaired = [dict(beat) for beat in beats]
+    by_order = {beat.get("beat_order"): beat for beat in repaired}
+    repairs: list[dict] = []
+
+    for group_id, members in groups.items():
+        if len(members) < 2:
+            continue
+        occurrence = 0
+        for position, original_beat in enumerate(members):
+            if position == 0:
+                continue  # keep the first sub-beat's own natural framing
+            order = original_beat.get("beat_order")
+            if order in already:
+                continue  # already varied by the generic duplicate repair above
+            beat = by_order.get(order)
+            if beat is None:
+                continue
+            if beat.get("media_url") and not include_resolved:
+                continue
+
+            variation = composition_slot_variation(occurrence)
+            occurrence += 1
+            original_prompt = str(beat.get("flux_prompt", "") or "").rstrip(". ")
+            beat["flux_prompt"] = f"{original_prompt}, {variation}." if original_prompt else f"{variation}."
+            repairs.append({
+                "beat_order": order, "check": "split_group_composition", "variation": variation,
+            })
+
+    return repaired, repairs

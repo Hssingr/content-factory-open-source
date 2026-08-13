@@ -328,10 +328,18 @@ def _build_ambience_props(ambience: dict | list[dict] | None) -> dict | list[dic
 
 def _build_sfx_cues_props(sfx_cues: list[dict] | None) -> list[dict] | None:
     """Build the ``sfx_cues`` props list from caller-supplied
-    ``{"path": str, "start_ms": int, "duration_ms": int, "volume": float}``
-    dicts, or None when no cues were supplied — an empty/absent cue list is
-    omitted from the props dict entirely (same "key omitted, never null/empty"
-    convention as ``music``/``ambience``/``watermark``), not written as ``[]``.
+    ``{"path": str, "start_ms": int, "duration_ms": int, "volume": float,
+    "duck_class": str}`` dicts, or None when no cues were supplied — an
+    empty/absent cue list is omitted from the props dict entirely (same "key
+    omitted, never null/empty" convention as ``music``/``ambience``/
+    ``watermark``), not written as ``[]``.
+
+    ``duck_class`` (live-canary fix, prisoners/forgery counterfeiting
+    review) — ``"impact"`` or ``"texture"`` — lets ``AudioDesignTracks.tsx``
+    duck the music/ambience bed per-cue instead of by one flat constant for
+    every cue; defaults to ``"impact"`` (the pre-existing flat duck
+    strength) when a caller doesn't supply it, so this is fully backward
+    compatible with any pre-existing cue dict shape.
     """
     if not sfx_cues:
         return None
@@ -341,6 +349,7 @@ def _build_sfx_cues_props(sfx_cues: list[dict] | None) -> list[dict] | None:
             "start_ms": cue.get("start_ms", 0),
             "duration_ms": cue.get("duration_ms", 0),
             "volume": cue.get("volume", _DEFAULT_AUDIO_CUE_VOLUME),
+            "duck_class": cue.get("duck_class") or "impact",
         }
         for cue in sfx_cues
     ]

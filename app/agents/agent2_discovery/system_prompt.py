@@ -7,7 +7,18 @@ from app.services.script_checks import split_sentences
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "5.9"  # v5.9: TikTok short-native pacing pass (operator request) — both
+PROMPT_VERSION = "6.0"  # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
+                        #        _SOLO_SHORT_SYSTEM_PROMPT gains a soft, non-blocking
+                        #        preference for a closing line that calls back to the opening
+                        #        hook when it doesn't force an unnatural fit — a real review
+                        #        flagged low rewatch/loop appeal on a script that otherwise
+                        #        satisfied every existing ending rule. Not added to
+                        #        _SHORT_EPISODE_SYSTEM_PROMPT (the per-part planner path),
+                        #        whose ending is a deliberate forward-momentum cliffhanger to
+                        #        the next part, not a resolution a callback would suit. See
+                        #        code_report/short_form_review_feedback_gap_analysis.md
+                        #        finding 8.
+                        # v5.9: TikTok short-native pacing pass (operator request) — both
                         #        Short prompts (_SHORT_EPISODE_SYSTEM_PROMPT,
                         #        _SOLO_SHORT_SYSTEM_PROMPT) gain an explicit rule that
                         #        blank lines/paragraph breaks do not pace a Short (Agent 3's
@@ -1961,6 +1972,11 @@ Rules:
   or consequence. Do not reuse generic channel endings such as "what would you do?",
   "would you go back?", or "what do you think happened?" unless the sentence is
   anchored in this story's own specifics.
+- When it doesn't force an unnatural fit, prefer a closing line that calls back to a
+  specific word, image, or claim from the opening hook — this makes the video feel
+  complete on a rewatch, not just a first watch. This is a soft preference only: never
+  force it at the cost of a natural resolution, and never reintroduce information the
+  story already resolved just to manufacture a callback.
 - Sentence rhythm: short sentences (3–7 words) for tension, longer (8–15 words) for buildup.
   Never 3+ consecutive sentences of the same length.
 - No filler, no recap, no meta-references to "this video" or "this story".

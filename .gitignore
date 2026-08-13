@@ -49,6 +49,7 @@ code_report/
 # ── Local-only scripts and pipeline tests ────────────────────────────────────
 scripts/
 test_pipeline/
+roadmaps/
 
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store

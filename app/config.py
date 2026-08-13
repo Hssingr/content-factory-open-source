@@ -327,6 +327,17 @@ class Settings(BaseSettings):
     # (lower beat_intensity loses; earlier wins on a tie), never both.
     audio_design_min_sfx_spacing_ms: int = 6000
 
+    # Live-canary fix (prisoners/forgery counterfeiting review): the 6s
+    # spacing above is a much higher CUE DENSITY relative to video length in
+    # a ~90s Short than in an 8-12 minute long-form video — proportionally
+    # far more SFX-triggered bed ducks per minute (AudioDesignTracks.tsx's
+    # per-cue duck, below) than the same mechanism produces in long-form,
+    # read by a real review as "background intensity changes... noticeable
+    # rather than invisible." Short-form callers pass this wider spacing
+    # instead; long-form is completely unaffected (it never reads this
+    # setting). See `plan_sfx_cues_for_beats(..., is_short_episode=True)`.
+    short_audio_design_min_sfx_spacing_ms: int = 9000
+
     # Platform publishing credential verification / Agent 7 roadmap
     # (code_report/agent7_publisher_and_credential_verification_roadmap.md).
     # App-level OAuth client identifiers — shared across every channel; each

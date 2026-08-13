@@ -52,6 +52,27 @@ const _SFX_BED_DUCK_MULTIPLIER = 0.45;
 const _SFX_BED_DUCK_ATTACK_MS = 80;
 const _SFX_BED_DUCK_RELEASE_MS = 200;
 
+// Live-canary fix (prisoners/forgery counterfeiting review): the single flat
+// -7dB (0.45x) duck above was applied to EVERY cue regardless of what kind of
+// sound it was — a genuinely discrete/percussive event (a stamp thud, a
+// splash) should still punch through, but a continuous/textural cue (a
+// machine hum, a paper rustle, an idling press) is meant to blend into the
+// bed, not fight it for -7dB every time it plays. Cross-referenced against a
+// real review that read this as "background intensity changes are
+// noticeable rather than invisible" — especially pronounced in a Short,
+// where cues fire proportionally far more often per minute than in
+// long-form. `duck_class` is planned deterministically per-cue in
+// `audio_design_planner._classify_sfx_duck_class()`; a cue with no
+// `duck_class` at all (a props file written before this field existed)
+// defaults to `"impact"`, the exact pre-existing flat behavior.
+const _SFX_BED_DUCK_MULTIPLIER_BY_CLASS: Record<string, number> = {
+  impact: _SFX_BED_DUCK_MULTIPLIER,
+  texture: 0.85,
+};
+
+const _duckMultiplierForCue = (cue: SfxCueData): number =>
+  _SFX_BED_DUCK_MULTIPLIER_BY_CLASS[cue.duck_class ?? "impact"] ?? _SFX_BED_DUCK_MULTIPLIER;
+
 export const sfxBedDuckGainAtFrame = (
   frame: number, fps: number, sfxCues?: SfxCueData[],
 ): number => {
@@ -61,14 +82,15 @@ export const sfxBedDuckGainAtFrame = (
   for (const cue of sfxCues) {
     const start = cue.start_ms;
     const end = cue.start_ms + cue.duration_ms;
+    const multiplier = _duckMultiplierForCue(cue);
     if (timeMs >= start && timeMs <= end) {
-      gain = Math.min(gain, _SFX_BED_DUCK_MULTIPLIER);
+      gain = Math.min(gain, multiplier);
     } else if (timeMs < start && timeMs >= start - _SFX_BED_DUCK_ATTACK_MS) {
       const progress = (timeMs - (start - _SFX_BED_DUCK_ATTACK_MS)) / _SFX_BED_DUCK_ATTACK_MS;
-      gain = Math.min(gain, 1 + (_SFX_BED_DUCK_MULTIPLIER - 1) * progress);
+      gain = Math.min(gain, 1 + (multiplier - 1) * progress);
     } else if (timeMs > end && timeMs <= end + _SFX_BED_DUCK_RELEASE_MS) {
       const progress = (timeMs - end) / _SFX_BED_DUCK_RELEASE_MS;
-      gain = Math.min(gain, _SFX_BED_DUCK_MULTIPLIER + (1 - _SFX_BED_DUCK_MULTIPLIER) * progress);
+      gain = Math.min(gain, multiplier + (1 - multiplier) * progress);
     }
   }
   return gain;

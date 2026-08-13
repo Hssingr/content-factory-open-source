@@ -36,9 +36,16 @@ logger = logging.getLogger(__name__)
 
 # v1 deterministic motif -> beat_intensity -> SFX prompt template mapping.
 # Extend this table when a new motif needs a discrete SFX cue — never fork a
-# second table. Motifs not listed here (face, hands, photo, exterior, text,
+# second table. Motifs not listed here (face, photo, exterior, text,
 # reflection, document, room, other) are not sound-producing events in v1
 # and deliberately receive no cue — a documented sparsity, not an omission.
+# "hands" IS listed (live-canary fix, prisoners/forgery counterfeiting review):
+# a close-up hands-doing-something beat (stamping, counting, operating
+# machinery) is one of the most common shots in a craft/process story and was
+# previously silently given zero SFX at all — neither this generic table nor
+# the story-specific refinement below covered it, since the refinement is
+# gated to `object`/`other` only. "hands" now gets the same
+# concept-keyword-first, generic-fallback-second treatment as "object".
 _SFX_PROMPT_TEMPLATES: dict[str, dict[str, str]] = {
     "doorway": {
         "high":   "a heavy door slamming shut abruptly",
@@ -69,6 +76,11 @@ _SFX_PROMPT_TEMPLATES: dict[str, dict[str, str]] = {
         "high":   "a heavy object dropping and clattering onto a hard floor",
         "medium": "an object being set down firmly on a hard surface",
         "low":    "a soft rustle of paper or cloth",
+    },
+    "hands": {
+        "high":   "hands moving quickly and firmly over an object or surface, brisk friction and contact",
+        "medium": "hands handling an object steadily, soft friction and occasional contact",
+        "low":    "a faint, soft sound of hands lightly touching a surface",
     },
 }
 
@@ -123,6 +135,95 @@ def _section_environment(section: dict, beats: list[dict]) -> str:
     return max(counts, key=counts.get) if counts else "other"
 
 
+# Minimum duration a beat-derived environment run must span before it earns
+# its own ambience clip — a run shorter than this is folded into a
+# neighboring run instead. Without this floor, a single stray/misclassified
+# beat's `environment` value would force an extra generated ambience clip
+# and an extra audible switch, recreating in miniature the exact
+# "background keeps changing" complaint `_environment_runs_from_beats()`
+# exists to reduce (live-canary fix, prisoners/forgery counterfeiting
+# review — see the module-level note above `_environment_runs_from_beats`).
+_MIN_AMBIENCE_RUN_MS = 4_000
+
+
+def _environment_runs_from_beats(beats: list[dict]) -> list[dict]:
+    """Group consecutive beats sharing one `environment` value into scene runs.
+
+    This is the ambience "section" source for content whose real TTS
+    `section_boundaries` carries no per-scene granularity — always true for
+    flat, unsectioned Short narration: a Short's script has no
+    `[INTRO]`/`[SECTION N]`/`[OUTRO]` markers, so `AudioFile
+    .section_boundaries` collapses to exactly one entry spanning the whole
+    video (`_split_script_into_section_units()` in `agent3_audio/services/tts.py`
+    returns a single unit for unmarked text). `plan_ambience_for_sections()`
+    fed that one entry can only ever pick ONE ambience texture for the
+    entire Short, regardless of how many distinct physical settings the
+    beats actually visit (prison -> print shop -> riverside -> prison) —
+    the direct, structural cause of a real review calling out ambience as
+    "not specific enough to every scene."
+
+    Pure, deterministic, no AI call — reuses each beat's own already-
+    generated `environment` field (Agent 4's storyboard schema, same value
+    `_section_environment()` already reads). Runs shorter than
+    `_MIN_AMBIENCE_RUN_MS` are folded into a neighboring run so a single
+    stray/misclassified beat can't force an extra ambience switch.
+    """
+    ordered = sorted(beats, key=lambda b: int(b.get("audio_start_ms", 0) or 0))
+    raw_runs: list[dict] = []
+    for beat in ordered:
+        start_ms = int(beat.get("audio_start_ms", 0) or 0)
+        end_ms = int(beat.get("audio_end_ms", 0) or 0)
+        if end_ms <= start_ms:
+            continue
+        environment = str(beat.get("environment") or "other")
+        if raw_runs and raw_runs[-1]["environment"] == environment:
+            raw_runs[-1]["end_ms"] = max(raw_runs[-1]["end_ms"], end_ms)
+        else:
+            raw_runs.append({"environment": environment, "start_ms": start_ms, "end_ms": end_ms})
+
+    if not raw_runs:
+        return []
+
+    # Fold any run under the floor into a neighbor, then re-coalesce any runs
+    # that end up ADJACENT and sharing one environment as a result (folding a
+    # short blip into its predecessor can bring two same-environment runs
+    # next to each other with nothing left between them) — looped to a fixed
+    # point so a cascade of folds/coalesces (a short run between two runs of
+    # the SAME environment, for example) fully collapses in one call rather
+    # than leaving a redundant extra run one merge pass would have caught.
+    runs = raw_runs
+    changed = True
+    while changed:
+        changed = False
+        merged: list[dict] = [dict(runs[0])]
+        for run in runs[1:]:
+            if (run["end_ms"] - run["start_ms"]) < _MIN_AMBIENCE_RUN_MS:
+                merged[-1]["end_ms"] = max(merged[-1]["end_ms"], run["end_ms"])
+                changed = True
+            elif merged[-1]["environment"] == run["environment"]:
+                merged[-1]["end_ms"] = max(merged[-1]["end_ms"], run["end_ms"])
+                changed = True
+            else:
+                merged.append(dict(run))
+        # The very first run has no earlier run to absorb into if it's short
+        # — fold it forward into the second run instead.
+        if len(merged) > 1 and (merged[0]["end_ms"] - merged[0]["start_ms"]) < _MIN_AMBIENCE_RUN_MS:
+            merged[1]["start_ms"] = merged[0]["start_ms"]
+            merged.pop(0)
+            changed = True
+        runs = merged
+
+    return [
+        {
+            "section_type": "scene",
+            "section_index": idx,
+            "start_ms": run["start_ms"],
+            "end_ms": run["end_ms"],
+        }
+        for idx, run in enumerate(runs)
+    ]
+
+
 def plan_ambience_for_sections(section_boundaries: list[dict], beats: list[dict]) -> list[dict]:
     """Pure deterministic section-level ambience plan using real TTS spans."""
     planned = []
@@ -165,7 +266,23 @@ def generate_ambience_for_sections(
     )
     if not (settings.audio_design_enabled and allowed):
         return []
-    planned = plan_ambience_for_sections(section_boundaries or [], beats)
+    # A section_boundaries list whose entries carry a real `section_type`
+    # (parent long-form content — always "intro"/"body"/"outro", see
+    # `agent3_audio.services.tts._parse_section_context()`) is used as-is,
+    # regardless of how many entries it has. Flat, unsectioned Short
+    # narration produces boundary entries with `section_type=None`
+    # (`_parse_section_context()` on unmarked text) — that is the real
+    # signal this content has no genuine per-scene granularity to derive
+    # ambience windows from, NOT bare entry count: a valid single-"intro"
+    # section list must still be used as-is, never treated as "flat." Only
+    # when every entry lacks a real `section_type` (or the list is empty)
+    # does this fall back to grouping the already-timestamped beats' own
+    # `environment` field into scene runs instead (see
+    # `_environment_runs_from_beats()` above).
+    effective_sections = section_boundaries or []
+    if not any(entry.get("section_type") for entry in effective_sections):
+        effective_sections = _environment_runs_from_beats(beats)
+    planned = plan_ambience_for_sections(effective_sections, beats)
     inherited_by_key = {
         (item.get("section_type"), item.get("section_index")): item
         for item in (inherited or []) if item.get("local_path")
@@ -368,7 +485,32 @@ _SFX_STORY_KEYWORD_TRIGGERS: dict[str, tuple[str, ...]] = {
     "paper": ("paper", "document", "newspaper", "ledger", "manuscript"),
     "stamp": ("stamp", "stamping", "inspect", "inspecting", "inspection"),
     "machinery": ("machinery", "machine", "gear", "engine", "mechanism", "cog"),
-    "cash_handling": ("banknote", "currency", "cash", "bill", "pound note", "coin"),
+    # "money"/"bank note"/"forged"/"forgery"/"counterfeit" added (live-canary
+    # fix, prisoners/forgery counterfeiting review): the original list
+    # required an exact "banknote"/"currency"/"cash"/"bill"/"pound note"/
+    # "coin" match, so a beat whose flux_prompt said "hands stacking forged
+    # money" or "a forger examining counterfeit notes" matched nothing and
+    # silently fell through to the generic object/high template ("a heavy
+    # object dropping and clattering") — the exact "generic editorial impact
+    # accent" this table exists to eliminate.
+    # "money" is added despite this table's own documented conservatism note
+    # above naming it as a rejected bare word: that concern is about
+    # NARRATION text, where "money" can appear metaphorically ("worth the
+    # money", "money can't buy..."). This lookup only ever inspects
+    # `flux_prompt`/`visual_intent` (checked in `plan_story_specific_sfx_prompt()`
+    # below) — already-concrete, camera-pointable scene descriptions per
+    # Principle A/B2 of the storyboard prompt, not narration prose — so the
+    # metaphor risk does not transfer. A bare "note" is deliberately NOT
+    # added for the same conservatism reason: unlike "money" it names a
+    # common physical object with many unrelated depictions (a musical note,
+    # a sticky note, a note on a door) even inside a scene description; only
+    # the unambiguous "bank note" / "pound note" / "banknote" phrase forms
+    # are matched.
+    "cash_handling": (
+        "banknote", "bank note", "currency", "cash", "bill", "pound note", "coin",
+        "money", "forger", "forgery", "forged", "forging",
+        "counterfeit", "counterfeiter", "counterfeiting",
+    ),
     "water_impact": ("lake", "river", "splash", "splashing", "submerge", "plunge", "plunging"),
 }
 
@@ -393,10 +535,31 @@ _SFX_STORY_KEYWORD_RES: dict[str, "re.Pattern[str]"] = {
     )
     for concept, words in _SFX_STORY_KEYWORD_TRIGGERS.items()
 }
-# Motifs this refinement is allowed to override — the two generic catch-alls.
+# Motifs this refinement is allowed to override — the two generic catch-alls,
+# plus "hands" (live-canary fix: a hands-doing-something beat is one of the
+# most common shots in a craft/process story — stamping, counting,
+# operating machinery — and was previously excluded from both this
+# refinement AND the generic v1 table, so it silently got zero SFX at all).
 # The five structural motifs (doorway/corridor/clock/phone/screen) keep
 # their existing, reliable v1 sound unconditionally.
-_SFX_STORY_KEYWORD_MOTIFS = frozenset({"object", "other"})
+_SFX_STORY_KEYWORD_MOTIFS = frozenset({"object", "other", "hands"})
+
+
+def _match_story_specific_sfx_concept(beat: dict) -> str:
+    """Return the matched story-specific SFX concept name for a beat, or ``""``.
+
+    Extracted out of `plan_story_specific_sfx_prompt()` so a caller that also
+    needs to know WHICH concept matched (not just the resulting prompt text —
+    see `_classify_sfx_duck_class()` below) doesn't have to duplicate this
+    matching logic or re-derive the concept from the prompt string.
+    """
+    if str(beat.get("motif") or "") not in _SFX_STORY_KEYWORD_MOTIFS:
+        return ""
+    text = f"{beat.get('flux_prompt', '')} {beat.get('visual_intent', '')}"
+    for concept, pattern in _SFX_STORY_KEYWORD_RES.items():
+        if pattern.search(text):
+            return concept
+    return ""
 
 
 def plan_story_specific_sfx_prompt(beat: dict, beat_intensity: str) -> str:
@@ -410,13 +573,41 @@ def plan_story_specific_sfx_prompt(beat: dict, beat_intensity: str) -> str:
     the first matching concept wins; a beat naming more than one concept is
     an accepted, rare edge case, not specially resolved.
     """
-    if str(beat.get("motif") or "") not in _SFX_STORY_KEYWORD_MOTIFS:
+    concept = _match_story_specific_sfx_concept(beat)
+    if not concept:
         return ""
-    text = f"{beat.get('flux_prompt', '')} {beat.get('visual_intent', '')}"
-    for concept, pattern in _SFX_STORY_KEYWORD_RES.items():
-        if pattern.search(text):
-            return _SFX_STORY_KEYWORD_TEMPLATES[concept].get(beat_intensity or "medium", "")
-    return ""
+    return _SFX_STORY_KEYWORD_TEMPLATES[concept].get(beat_intensity or "medium", "")
+
+
+# ── Per-cue bed-duck strength classification (live-canary fix, prisoners/
+# forgery counterfeiting review) ────────────────────────────────────────────
+# A discrete, percussive cue ("impact") should still punch through the
+# music/ambience bed; a continuous, textural cue ("texture" — a machine
+# hum, a paper rustle, an idling press) is meant to blend into the bed, not
+# fight it for -7dB every time it plays. Before this, every cue got the same
+# flat duck (`AudioDesignTracks.tsx`'s single `_SFX_BED_DUCK_MULTIPLIER`),
+# which is part of what made background intensity read as "changes are
+# noticeable rather than invisible" in a real review — especially in a
+# Short, where cues are proportionally much more frequent than in long-form.
+_SFX_TEXTURAL_CONCEPTS = frozenset({"machinery", "printing_press", "paper", "clock", "hands"})
+
+
+def _classify_sfx_duck_class(concept_or_motif: str, beat_intensity: str) -> str:
+    """Return ``"impact"`` or ``"texture"`` for a resolved SFX cue.
+
+    Deterministic, no AI call — same accepted judgment-call tradeoff as every
+    other classification table in this module (not every concept/intensity
+    combination is encoded exactly). A concept that is inherently continuous
+    (an operating machine, an idling press, paper handling, a ticking clock,
+    hands moving) defaults to "texture" regardless of intensity — it isn't a
+    discrete event to punch through. Everything else defaults to "impact"
+    only at "high" intensity (a genuine shock/reveal moment deserves to cut
+    through); "medium"/"low" default to "texture" so the ordinary case blends
+    into the bed rather than ducking it.
+    """
+    if concept_or_motif in _SFX_TEXTURAL_CONCEPTS:
+        return "texture"
+    return "impact" if beat_intensity == "high" else "texture"
 
 
 _INTENSITY_RANK: dict[str, int] = {"high": 2, "medium": 1, "low": 0}
@@ -528,52 +719,70 @@ def _apply_sfx_cue_spacing(
     return result
 
 
-def plan_sfx_cues_for_beats(beats: list[dict]) -> list[dict]:
+def plan_sfx_cues_for_beats(beats: list[dict], *, is_short_episode: bool = False) -> list[dict]:
     """Plan (never generate) an SFX cue for every qualifying beat, then
-    thin the result so no two cues fire closer together than
-    ``settings.audio_design_min_sfx_spacing_ms`` (see
-    ``_apply_sfx_cue_spacing()``).
+    thin the result so no two cues fire closer together than the resolved
+    minimum spacing (see ``_apply_sfx_cue_spacing()``) —
+    ``settings.short_audio_design_min_sfx_spacing_ms`` when
+    ``is_short_episode`` (wider, since a Short's much shorter runtime would
+    otherwise pack proportionally far more cues, and therefore far more
+    bed-duck dips, into every minute than long-form gets), otherwise
+    ``settings.audio_design_min_sfx_spacing_ms``.
 
     Returns new beat dicts (the input list/dicts are never mutated) with
-    ``sfx_prompt``/``sfx_local_path``/``sfx_duration_ms`` keys added.
-    ``sfx_local_path`` is left pending (``""``) for every beat —
-    `resolve_sfx_cues_for_beats()` below is what actually calls the
-    ElevenLabs client via the Phase 3 cache. Spacing is applied BEFORE
-    resolution so a cue dropped for spacing never costs a paid generation
-    call in the first place.
+    ``sfx_prompt``/``sfx_duck_class``/``sfx_local_path``/``sfx_duration_ms``
+    keys added. ``sfx_duck_class`` (``"impact"`` or ``"texture"``, ``""``
+    when no cue was planned) lets the render layer duck the bed harder for a
+    genuine punch-through moment and barely/not at all for a cue meant to
+    blend into it — see ``_classify_sfx_duck_class()``. ``sfx_local_path``
+    is left pending (``""``) for every beat — `resolve_sfx_cues_for_beats()`
+    below is what actually calls the ElevenLabs client via the Phase 3
+    cache. Spacing is applied BEFORE resolution so a cue dropped for spacing
+    never costs a paid generation call in the first place.
     """
     planned: list[dict] = []
     for beat in beats:
         new_beat = dict(beat)
+        intensity = new_beat.get("beat_intensity", "")
         if _is_somber_beat_content(new_beat):
             new_beat["sfx_prompt"] = ""
+            new_beat["sfx_duck_class"] = ""
             logger.info(
                 "AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT beat_order=%s motif=%s "
                 "intensity=%s",
                 new_beat.get("section_order", new_beat.get("beat_order")),
-                new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+                new_beat.get("motif", ""), intensity,
             )
         else:
-            story_prompt = plan_story_specific_sfx_prompt(
-                new_beat, new_beat.get("beat_intensity", ""),
-            )
+            concept = _match_story_specific_sfx_concept(new_beat)
+            if concept:
+                story_prompt = _SFX_STORY_KEYWORD_TEMPLATES[concept].get(intensity or "medium", "")
+            else:
+                story_prompt = ""
             if story_prompt:
                 new_beat["sfx_prompt"] = story_prompt
+                new_beat["sfx_duck_class"] = _classify_sfx_duck_class(concept, intensity)
                 logger.info(
                     "AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC beat_order=%s motif=%s "
-                    "intensity=%s prompt=%s",
+                    "intensity=%s prompt=%s duck_class=%s",
                     new_beat.get("section_order", new_beat.get("beat_order")),
-                    new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
-                    story_prompt,
+                    new_beat.get("motif", ""), intensity, story_prompt,
+                    new_beat["sfx_duck_class"],
                 )
             else:
-                new_beat["sfx_prompt"] = plan_sfx_prompt(
-                    new_beat.get("motif", ""), new_beat.get("beat_intensity", ""),
+                motif = new_beat.get("motif", "")
+                new_beat["sfx_prompt"] = plan_sfx_prompt(motif, intensity)
+                new_beat["sfx_duck_class"] = (
+                    _classify_sfx_duck_class(motif, intensity) if new_beat["sfx_prompt"] else ""
                 )
         new_beat.setdefault("sfx_local_path", "")
         new_beat.setdefault("sfx_duration_ms", 0)
         planned.append(new_beat)
-    return _apply_sfx_cue_spacing(planned)
+    spacing_ms = (
+        settings.short_audio_design_min_sfx_spacing_ms
+        if is_short_episode else settings.audio_design_min_sfx_spacing_ms
+    )
+    return _apply_sfx_cue_spacing(planned, min_spacing_ms=spacing_ms)
 
 
 def resolve_sfx_cues_for_beats(beats: list[dict], content_id: uuid.UUID) -> list[dict]:
@@ -629,7 +838,7 @@ def generate_sfx_cues_for_language_beats(
     )
     if not (settings.audio_design_enabled and allowed):
         return beats
-    planned = plan_sfx_cues_for_beats(beats)
+    planned = plan_sfx_cues_for_beats(beats, is_short_episode=is_short_episode)
     return resolve_sfx_cues_for_beats(planned, content_id)
 
 
@@ -639,17 +848,18 @@ def extract_resolved_sfx_cues(
     """Pure shape transform: resolved beat SFX fields -> caller-supplied `sfx_cues` input list.
 
     Returns ``[]`` when no beat has a resolved (non-pending) ``sfx_local_path``.
-    Produces exactly the ``{"path", "start_ms", "duration_ms", "volume"}``
-    shape `app.agents.agent5_render.services.remotion_builder`'s
+    Produces exactly the ``{"path", "start_ms", "duration_ms", "volume",
+    "duck_class"}`` shape `app.agents.agent5_render.services.remotion_builder`'s
     `_build_sfx_cues_props()` (Phase 4, CLAUDE.md §7.9) accepts as its
     caller-supplied input — mirroring `_build_music_props()`/
     `_build_ambience_props()`'s own ``"path"``-keyed input contract, which
     `_build_sfx_cues_props()` itself converts to the ``"src"``-keyed props
-    JSON shape. Proving a cue this planner persists reaches that function
-    correctly is this phase's own runtime-proof requirement. Not called
-    from any Agent 5 file in this phase — real render-time wiring is a
-    later phase's scope (Phase 5's own "Existing files affected" list is
-    Agent-4-side only).
+    JSON shape. ``duck_class`` (live-canary fix, prisoners/forgery
+    counterfeiting review) lets the render layer duck the music/ambience bed
+    per-cue instead of by one flat constant — see
+    `_classify_sfx_duck_class()`; a cue predating this field (persisted
+    before it existed) has no ``sfx_duck_class`` key at all and defaults to
+    ``"impact"`` here, matching the flat duck strength every cue used to get.
     """
     cues: list[dict] = []
     for beat in beats:
@@ -661,5 +871,6 @@ def extract_resolved_sfx_cues(
             "start_ms":    beat.get("audio_start_ms", 0),
             "duration_ms": beat.get("sfx_duration_ms", 0),
             "volume":      default_volume,
+            "duck_class":  beat.get("sfx_duck_class") or "impact",
         })
     return cues

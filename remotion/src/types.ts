@@ -122,6 +122,15 @@ export interface SfxCueData {
   start_ms:    number;   // cue's own start within this composition's timeline
   duration_ms: number;   // how long the cue plays for
   volume:      number;   // 0-1, static (no ducking yet — Phase 8)
+  // "impact" (discrete/percussive — duck the bed harder to punch through) or
+  // "texture" (continuous/ambient-blending — light/no extra bed duck).
+  // Live-canary fix (prisoners/forgery counterfeiting review): a flat duck
+  // strength for every cue made background intensity read as "changes are
+  // noticeable" — see AudioDesignTracks.tsx's sfxBedDuckGainAtFrame().
+  // Optional for backward compatibility with a props file written before
+  // this field existed; AudioDesignTracks.tsx defaults a missing value to
+  // "impact" (the pre-existing flat behavior).
+  duck_class?: "impact" | "texture";
 }
 
 export interface AudioMixData {

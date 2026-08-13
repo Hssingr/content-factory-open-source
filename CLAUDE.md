@@ -1595,6 +1595,90 @@ when its content happens to mention a concept keyword), the generic-table
 fallback when no concept matches, the somber-suppression priority order,
 and the log line.
 
+**`cash_handling` keyword coverage + `hands` motif + per-cue duck-class +
+short-specific spacing + beat-derived ambience scene runs (live-canary fix,
+prisoners/forgery counterfeiting review — full analysis in
+`code_report/short_form_review_feedback_gap_analysis.md`).** A real review
+of a counterfeiting-story Short flagged generic "editing hit" SFX despite
+this story-specific layer already existing and being enabled, plus
+background intensity "changes... noticeable rather than invisible," plus
+ambience "not specific enough to every scene." Three independent, real
+gaps, all closed without any new AI call:
+
+- `_SFX_STORY_KEYWORD_TRIGGERS["cash_handling"]` required an exact
+  "banknote"/"currency"/"cash"/"bill"/"pound note"/"coin" match — a
+  `flux_prompt` saying "hands stacking forged money" or "a forger examining
+  counterfeit notes" matched nothing and silently fell through to the
+  generic `object`/`high` template ("a heavy object dropping and
+  clattering"), the exact defect this layer exists to eliminate. Extended
+  with `"money"`, `"bank note"`, `"forger"`, `"forgery"`, `"forged"`,
+  `"forging"`, `"counterfeit"`, `"counterfeiter"`, `"counterfeiting"` — a
+  bare `"note"` is deliberately NOT added (too ambiguous even inside a
+  scene description: a musical note, a sticky note, a note on a door).
+  `"money"` is added despite this table's own conservatism note naming it
+  as a rejected bare word — that concern is about *narration* text, where
+  "money" can appear metaphorically; this lookup only ever inspects
+  `flux_prompt`/`visual_intent`, already-concrete scene descriptions per
+  Principle A/B2, so the metaphor risk does not transfer.
+- `motif="hands"` was excluded from BOTH the story-specific refinement
+  (gated to `object`/`other` only) AND the generic v1 table
+  (`_SFX_PROMPT_TEMPLATES` covered only
+  `doorway|corridor|clock|phone|screen|object`) — a hands-doing-something
+  beat (stamping, counting, operating machinery — one of the most common
+  shots in a craft/process story) got zero SFX at all. `"hands"` is now a
+  member of `_SFX_STORY_KEYWORD_MOTIFS` and has its own `_SFX_PROMPT_TEMPLATES`
+  tier as the generic fallback when no concept keyword matches.
+- **Per-cue duck-class differentiation.** Every SFX cue got the identical
+  flat `-7dB` bed duck (`AudioDesignTracks.tsx`'s
+  `_SFX_BED_DUCK_MULTIPLIER`) regardless of whether it was a discrete/
+  percussive event or a continuous/textural one — a real contributor to
+  "background intensity changes... noticeable," especially in a Short
+  where cues fire proportionally far more often per minute than in
+  long-form. `audio_design_planner._classify_sfx_duck_class(concept_or_motif,
+  beat_intensity)` returns `"impact"` or `"texture"`: a concept that is
+  inherently continuous (`machinery`, `printing_press`, `paper`, `clock`,
+  `hands` — `_SFX_TEXTURAL_CONCEPTS`) is always `"texture"` regardless of
+  intensity; everything else is `"impact"` only at `"high"` intensity,
+  `"texture"` otherwise. `plan_sfx_cues_for_beats()` stamps `sfx_duck_class`
+  onto every planned beat; `_beat_extras()` persists it;
+  `extract_resolved_sfx_cues()`/`_build_sfx_cues_props()` carry it through
+  to the `SfxCueData` props shape (defaulting missing/legacy cues to
+  `"impact"` — the pre-existing flat behavior, fully backward compatible).
+  `AudioDesignTracks.tsx`'s `sfxBedDuckGainAtFrame()` reads a per-cue
+  multiplier (`_SFX_BED_DUCK_MULTIPLIER_BY_CLASS`: impact 0.45, texture
+  0.85) instead of the single constant.
+- **Short-specific SFX spacing.** `audio_design_min_sfx_spacing_ms` (6000ms)
+  was a single global setting — a much higher cue density relative to
+  video length in a ~90s Short than in long-form. New
+  `short_audio_design_min_sfx_spacing_ms` (9000ms, `app/config.py`) is used
+  instead when `is_short_episode`, threaded through `plan_sfx_cues_for_beats(
+  ..., is_short_episode=...)` → `_apply_sfx_cue_spacing(..., min_spacing_ms=...)`.
+- **Beat-derived ambience scene runs (the most structural of the three
+  gaps).** `plan_ambience_for_sections()` picks one ambience texture per
+  entry in `section_boundaries`. A Short's script has no `[INTRO]`/
+  `[SECTION N]`/`[OUTRO]` markers (flat, unsectioned narration), so
+  `AudioFile.section_boundaries` collapses to exactly one entry spanning
+  the whole video (`_split_script_into_section_units()` in
+  `agent3_audio/services/tts.py` returns a single unit for unmarked text)
+  — ambience was structurally limited to ONE static clip for an entire
+  Short, regardless of how many distinct physical settings the beats
+  actually visit (prison -> print shop -> riverside -> prison), the direct
+  cause of "not specific enough to every scene."
+  `audio_design_planner._environment_runs_from_beats(beats)` groups
+  consecutive beats sharing one `environment` value into scene runs (a
+  run under `_MIN_AMBIENCE_RUN_MS`, 4000ms, is folded into a neighbor, then
+  re-coalesced with any newly-adjacent same-environment run, looped to a
+  fixed point, so a single stray/misclassified beat can never force its
+  own extra ambience switch). `generate_ambience_for_sections()` uses the
+  real `section_boundaries` as-is whenever ANY entry carries a real
+  `section_type` (parent long-form — always `"intro"`/`"body"`/`"outro"`,
+  never by entry *count*, since a legitimately single-real-section list
+  must not be misread as "flat"); only when every entry lacks a real
+  `section_type` (or the list is empty) does it fall back to the
+  beat-derived runs.
+- Runtime proof: `tests/test_sfx_keyword_coverage_and_duck_class.py`,
+  `tests/test_ambience_beat_derived_runs.py`.
+
 Rules:
 
 - Pure/generic like the rest of §7 — no agent-specific orchestration lives
@@ -5626,6 +5710,29 @@ code path writes it anymore. Runtime proof: `tests/test_dip_to_black_removed.py`
 the real `_build_beat_section()` chain proves it can never survive into a
 freshly-built beat) plus a clean `tsc --noEmit` compile for the Remotion side.
 
+**Transition guidance rewritten around narrative continuity, not
+`environment` equality (live-canary fix, prisoners/forgery counterfeiting
+review, `PROMPT_VERSION` 5.9 → 6.0 —
+`code_report/short_form_review_feedback_gap_analysis.md`).** A real review
+flagged 76.7-80.8s as a narratively disconnected hard cut (lake imagery
+back to prisoners with no bridge). The `transition_to_next` guidance
+previously said nothing beyond the enum and the dip_to_black note, so the
+storyboard's own "beat category rotation" diversity push (§11.7) could
+produce an abrupt `environment` jump with no corresponding softening of the
+cut. The fix is deliberately NOT "prefer crossfade whenever `environment`
+changes" — that would fight this pipeline's own "fast, energetic,
+TikTok-native pacing" goal (§21.4/system_prompt.py's Pacing section) and
+soften cuts that should stay hard (a dramatic reveal into a new environment
+is usually correctly a hard cut). The added rule instead keys off narrative
+relationship: `cut` remains the default, including across an environment
+change, whenever the next beat continues the same scene/action or is a
+deliberate hard reveal; `crossfade`/`match_cut` is preferred only when the
+next beat is a genuine time/location pivot the narration itself does not
+verbally bridge — the one case where the transition is the only signal
+telling the viewer a jump happened. Prompt-only; no deterministic validator
+(same reasoning as elsewhere in this section — narrative coherence isn't
+reliably checkable in Python).
+
 **Storyboard prompt inputs:**
 `generate_storyboard_batch()` accepts optional `visual_style`, `image_style`,
 and `continuity_line` arguments. `split_into_beats()` threads those from the
@@ -6171,6 +6278,78 @@ Visual hold cap (third frozen-frame guard — the last-line guarantee):
   `tests/test_visual_density_invariant.py` (density invariant, >30%
   micro-merge discard, and post-cleanup cap behavior).
 
+**Dense real-anchored beat-run consolidation + terminal-beat minimum hold
+(live-canary fix, prisoners/forgery counterfeiting review — full analysis
+in `code_report/short_form_review_feedback_gap_analysis.md`).** A real
+review flagged 32.6-37.6s of a Short as over-edited/choppy, and two ~1s
+beats (one mid-video, one the video's final beat) as reading like flashes
+rather than meaningful shots. Root cause: every existing deterministic
+guard bounds a beat's hold from above (`_apply_visual_hold_cap`) or thins a
+cluster of *unmatched* fallback beats (`_drop_surplus_fallback_beats`,
+above) — a run of 3+ consecutive **real, Whisper-anchored** beats each
+individually very short (exactly what a fast, clause-per-sentence
+narration passage with every hint successfully located produces) had no
+deterministic backstop at all; the storyboard prompt's own "don't
+over-segment a fast passage" rule (`system_prompt.py`'s `== Hard rules ==`)
+is a request, not an enforced invariant. Separately, `INTENSITY_FLOOR_MS["high"]`
+(1000ms) applies uniformly regardless of whether a beat is buried mid-video
+or is the terminal (payoff) beat.
+
+- `storyboard._consolidate_dense_beat_runs()` — scans for maximal runs of
+  `_DENSE_RUN_MIN_BEATS` (3) or more consecutive beats each individually
+  under `_DENSE_RUN_PER_BEAT_CEILING_MS` (1600ms). A qualifying run is
+  thinned to as many beats as its own real `[run_start_ms, run_end_ms)`
+  span can support at roughly `_DENSE_RUN_TARGET_HOLD_MS` (1900ms) each —
+  survivors chosen by the same evenly-spaced-index selection
+  `_drop_surplus_fallback_beats()` already uses, span redistributed across
+  just the survivors via the pre-existing `_interpolate_sub_beat_boundaries()`
+  (weighted by each survivor's own `suggested_duration_sec`). A run whose
+  own span already gives every member reasonable room, or whose span is
+  degenerate (`<=0`, e.g. beats that haven't been through real timestamp
+  mapping yet), is left untouched. Wired into `split_into_beats()`
+  immediately after `_apply_visual_hold_cap()` and before
+  `_split_long_fallback_beats()` (the two mechanisms operate on opposite
+  problems — too many beats vs. one beat held too long — and never fight
+  over the same beats). Log: `STORYBOARD_DENSE_BEAT_RUN_CONSOLIDATED`.
+- `storyboard._apply_terminal_beat_min_hold()` — guarantees the LAST beat
+  of a beat list holds at least `_TERMINAL_BEAT_MIN_HOLD_MS` (2000ms),
+  shortening the second-to-last beat's own end to make room (never its
+  start, audio, or subtitle timing), respecting the same
+  `_HOLD_CAP_MIN_REMAINING_SPAN_MS` floor `_apply_visual_hold_cap()`
+  already enforces. Runs as the final step of `split_into_beats()`, after
+  consolidation and the long-fallback split (either of which could change
+  which beat ends up terminal). Log: `TERMINAL_BEAT_MIN_HOLD_APPLIED`.
+- Runtime proof: `tests/test_dense_beat_run_consolidation.py`.
+
+**Split-fallback visual diversity + forced split-group composition rotation
+(same live-canary review).** The same review re-flagged 50.9-59.8s — the
+exact timestamp/subject `_split_long_fallback_beats()` (above) was already
+built to fix for content 90f2cbcd — as still "conceptually almost
+identical" after the fix. Root cause: `_LONG_FALLBACK_SPLIT_CONTINUATION_FRAMING`
+only asked Claude for a distinct *action or idea* per sub-beat, never a
+distinct *camera framing/subject*; for one continuous physical process
+(printing, then inspecting, then stacking money) every sub-beat can still
+share one visual subject even when the wording differs enough to survive
+the generic `flux_prompt_near_duplicate` Jaccard check
+(`storyboard_validator._NEAR_DUPLICATE_JACCARD_THRESHOLD`, 0.80).
+
+- The framing text now explicitly requires each sub-beat to use a distinct
+  camera framing/subject emphasis, not just a distinct action.
+- `_build_beat_section()` (storyboard.py) now accepts and persists (within
+  one orchestration run only — not written to `_beat_extras()`/the DB) a
+  `split_group_id` field, tagged by `_split_long_fallback_beats()` as
+  `f"split_{original_beat_order}"` on every sub-beat it produces.
+- `storyboard_validator.force_split_group_composition_variation()` runs
+  unconditionally in `visual_orchestrator._repair_duplicate_prompts()`
+  immediately after the existing `repair_duplicate_flux_prompts()` call —
+  every beat sharing a `split_group_id` with 2+ members gets a guaranteed
+  distinct `composition_slot_variation()` (the same fixed 24-combination
+  rotation the generic duplicate repair already uses), keeping the FIRST
+  sub-beat's own natural framing untouched and skipping any beat the
+  generic repair already varied (never double-appends the variation
+  suffix). Log check name: `split_group_composition`.
+- Runtime proof: `tests/test_split_group_composition_rotation.py`.
+
 **TikTok short-native visual pacing (2026-08-09 operator pacing pass).** A
 real production review found short-form visual pacing reading as long-form
 pacing compressed into a shorter video — the same slower-than-intended
@@ -6479,7 +6658,7 @@ reproductions of the extend/no-extend/bounded-cap/no-mutation cases; and
 two regression tests built from this content's own real `voice_script` text
 and real Whisper word timings, each proving the exact real defect (beat
 6→7's 33100→33540ms extension; beat 16→17's extension, corrected below to
-65348→66348ms) is fixed to the exact millisecond the real transcript
+65348→65848ms) is fixed to the exact millisecond the real transcript
 supports.
 
 **Follow-up fix, same day: an unclamped extension could invert the very
@@ -6500,16 +6679,20 @@ function was first written.
 
 Fixed by reusing the identical defensive floor: before committing an
 extension, `new_end_ms` is clamped to at most `nxt["audio_end_ms"] -
-_HOLD_CAP_MIN_REMAINING_SPAN_MS` (the same 1000ms constant
+_HOLD_CAP_MIN_REMAINING_SPAN_MS` (the same constant
 `_apply_visual_hold_cap()` already defines and uses for this exact
-purpose). If the next beat's own original span leaves no room at all for
+purpose — 1000ms at the time this clamp was first written, later raised to
+1500ms by the 90f2cbcd micro-cut fix documented under `_apply_visual_hold_cap`
+above; both clamps always read the one shared constant, so they can never
+drift apart). If the next beat's own original span leaves no room at all for
 even a clamped extension, the beat is left completely unchanged (no
 partial/degenerate extension). Re-deriving content 464d920b's own beat
 16→17 case against the fixed code shows it was independently exposed to the
 identical risk (beat 17's real original span was only 2000ms, 232ms
 narrower than the unclamped extension would have needed) — the earlier
 "67580ms" figure documented above was never actually safe to ship; the
-correct, clamped value is 66348ms, updated above and in the test.
+correct, clamped value at the 1500ms floor is 65848ms, updated above and in
+the test.
 
 **Both of this content's original regression tests initially asserted only
 the target timestamp, never the non-inversion invariant** — a real gap in
@@ -6522,6 +6705,118 @@ section, and two new tests
 directly. Do not add a future extension/timing-mutation mechanism to this
 file without the equivalent non-inversion assertion in its own tests —
 asserting the target value alone is not sufficient proof.
+
+#### `_split_long_fallback_beats` — splitting a long static fallback hold into distinct sub-beats (live-canary, content 90f2cbcd-74a9-401e-a17f-f75c1113253d)
+
+A fresh human review of a real render (four findings total; see the other
+three below and elsewhere in this section) flagged "~50.9–59.8s — biggest
+retention issue. The fake-money imagery stays conceptually the same for
+roughly 9 seconds... I would split it into 2–3 distinct shots: printing →
+inspection/detail → stacks/aging the notes." Re-deriving this content's real
+persisted beats confirmed it exactly: beat 15 held a single fallback
+(non-anchored) image for 8920ms, logged at generation time as
+`SHORT_VISUAL_HOLD_CAP_SKIPPED_REAL_ANCHOR beat_idx=15 hold_ms=8920` — the
+round-4 real-anchor-protection rule (above) correctly declined to drag the
+*next* beat's real anchor earlier to shorten it, but nothing filled the
+resulting long static hold with additional visual variety. The underlying
+narration for that span genuinely covers three distinct ideas (the plates
+being printed, an inspection/quality-control moment, and the finished notes
+being stacked) — exactly the 2–3-shot split the reviewer independently
+proposed from watching the video, with no visibility into the beat data.
+
+`storyboard._split_long_fallback_beats(sections, voice_script,
+whisper_transcript, *, channel, script_format, visual_style, image_style,
+continuity_line, language, max_hold_ms, content_id=None) -> list[dict]` is
+wired as the final step of `split_into_beats()`, immediately after
+`_apply_visual_hold_cap()` — deliberately reusing that same call's
+`max_hold_ms` as the trigger threshold (parent 9000ms / Short 4000ms, §11.4)
+rather than inventing a second, independent ceiling: a beat that already
+passed the hold cap check (real-anchor-protected, so its hold was left
+uncapped rather than forced) is exactly the population this mechanism exists
+to improve, and reusing the existing constant means the two mechanisms can
+never silently disagree about what counts as "too long." Confirmed via a
+direct DB query against this content's real beat set that the trigger
+condition (`script_text_missing=True` and `duration_ms > max_hold_ms`)
+isolates exactly beat 15, with zero false positives elsewhere in the video.
+
+Mechanism, in order:
+
+1. A qualifying beat's real Whisper-spoken words for its own span are
+   recovered via the pre-existing `_words_in_ms_span()` — but that returns
+   raw, **unpunctuated** transcript text, which `split_sentences()` cannot
+   usefully tokenize (a live bug hit during development: the first draft fed
+   unpunctuated text directly into the sentence splitter and it never found
+   more than one "sentence," so zero Claude calls ever fired against the
+   real beat 15 data). `_real_punctuated_span_text()` fixes this: it takes a
+   short (5-word) probe from each end of the raw span, locates each probe as
+   a forward-only token match inside the real, punctuated `voice_script`
+   text (via the shared `_build_word_token_index()`/`_locate_hint_in_tokens()`
+   helpers already used elsewhere in this file), and returns the real
+   punctuated slice of the script between those two located points.
+2. `split_sentences()` (the shared tokenizer, `app.services.script_checks`,
+   §7.3) splits that punctuated span into real sentences. If fewer than
+   `_LONG_FALLBACK_SPLIT_MIN_SENTENCES` (2) sentences are found, the beat is
+   left unchanged — a genuinely single-idea long hold is not a defect this
+   mechanism should touch.
+3. A scoped `generate_storyboard_batch()` call is made — the same
+   "follow-up call for exactly one narration span" shape the pre-existing
+   shortfall-topup and hook-bundled-beat-split mechanisms already use (§11.4
+   above) — with `segment_text` limited to just this beat's own punctuated
+   span, a `target_beat_count` derived from the span's real duration at
+   `_LONG_FALLBACK_SPLIT_TARGET_MS_PER_BEAT` (3000ms/beat, capped at
+   `_LONG_FALLBACK_SPLIT_MAX_SUB_BEATS` = 4), and a dedicated
+   `continuation_framing` string telling Claude this exact span was
+   previously one over-long beat and must become several beats, one per
+   distinct action/idea within it — mirroring the framing convention
+   `_split_bundled_hook_beats()` already established.
+4. The returned sub-beats' boundaries are computed by
+   `_interpolate_sub_beat_boundaries()` — a `suggested_duration_sec`-weighted
+   split of the ORIGINAL beat's exact `[start_ms, end_ms)` span, mirroring
+   `_resolve_boundaries()`'s own interpolation math — so the split can never
+   widen or narrow the outer span by construction; it only subdivides it.
+   Each sub-beat's own `script_text` is re-extracted from the real Whisper
+   words in its own narrower span (`_words_in_ms_span()` again, now safe
+   since each sub-span is short), tagged
+   `script_text_source="split_fallback_span_text"`,
+   `script_text_missing=True` (still not a real per-sub-beat Whisper anchor
+   — the outer beat's own anchoring is unchanged, only its visual variety
+   improves).
+5. A failed or empty split call (`STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED`)
+   leaves the original beat completely unchanged — never blocks the
+   pipeline, matching every other bounded-retry mechanism's fail-open
+   contract in this file.
+
+Logs: `STORYBOARD_LONG_FALLBACK_BEAT_FLAGGED` (a qualifying beat identified,
+before the Claude call), `STORYBOARD_LONG_FALLBACK_BEAT_SPLIT` (a successful
+split, beat count + output tokens), `STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED`
+(call failed or returned no beats — original beat kept as-is).
+
+Rules:
+
+- Reuses `max_hold_ms` — the same threshold `_apply_visual_hold_cap()` was
+  called with — as the trigger condition. Do not introduce a second,
+  independent duration constant for this check.
+- Only ever subdivides an existing beat's exact span; never widens it beyond
+  the original beat's `[start_ms, end_ms)` boundaries.
+- Runs strictly after `_apply_visual_hold_cap()`, on its output — never
+  before it (a beat that hold-cap would have shortened normally should still
+  go through that path first).
+- Same `_real_punctuated_span_text()`/`split_sentences()` gate other
+  mechanisms in this file already rely on for "is there real, tokenizable
+  content here" — do not bypass it by feeding raw unpunctuated Whisper text
+  into a sentence-count check again (the exact bug found and fixed during
+  this mechanism's own development, see above).
+
+Runtime proof: `tests/test_storyboard_long_fallback_beat_split.py` —
+`_interpolate_sub_beat_boundaries()` and `_real_punctuated_span_text()` unit
+tests, `_split_long_fallback_beats()` coverage (splits when triggered, does
+not split a real anchor, does not split under the cap, does not split when
+too few sentences are found, degrades gracefully on a failed call and on an
+empty-beats response), and a regression test built from this content's own
+real `voice_script` excerpt and real Whisper word timings reproducing the
+exact beat 15 defect — proving the 8920ms static hold becomes 3 real
+sub-beats spanning the identical 50920–59840ms outer range with no gaps or
+inversions between them.
 
 #### `_run_parent_visuals` — stale-visuals guard (audit V-6b + roadmap 2d / audit P0-3)
 
@@ -8028,6 +8323,26 @@ nudge ("prefer a reaction/consequence/evidence query over the literal
 noun/action") was also added to `_SPLITTER_SYSTEM_PROMPT`, the legacy
 section-splitter fallback prompt — additive only, no JSON-shape change to
 that path's `search_query`/`suggested_visual` contract.
+
+**Story-anchoring addendum (live-canary fix, prisoners/forgery
+counterfeiting review, `PROMPT_VERSION` 5.9 → 6.0 —
+`code_report/short_form_review_feedback_gap_analysis.md`).** A real review
+flagged a beat around 67.8-73.4s as "related but not a precise
+representation of the current narration," while Principle B2 itself was
+followed correctly (a genuine amplifying detail, not a bare illustration).
+Root cause: Principle B2 trades specificity for amplification with no
+requirement that the amplifying detail stay anchored to THIS story's own
+established facts — a generic, story-agnostic stand-in for the category
+(any judge's gavel for "consequence," any government building for
+"evidence") satisfies the rule's letter while reading as interchangeable
+with any other story in the same category. One added clause, immediately
+after the existing "what does this shot ADD" self-check: the amplifying
+detail must reuse whatever concrete names/objects/places/eras are already
+established elsewhere in the beat set (an `Era/setting lock:` line, a
+`Character identities:` line, an already-used named location) rather than
+an interchangeable generic symbol. Prompt-only; no new validator (the same
+reasoning as the rest of this section — this is a semantic judgment a
+deterministic check can't reliably make).
 
 Rules:
 
@@ -10516,6 +10831,18 @@ Short episode scripts must:
   prompt's own 15-entry banned-phrase list was deliberately not ported over
   verbatim, to avoid re-loading a prompt this codebase just finished
   trimming down (§9.3's section-prompt subtraction, v4.7)
+- for a Solo Short only (`_SOLO_SHORT_SYSTEM_PROMPT`), prefer — as a soft,
+  non-blocking preference, never a hard requirement — a closing line that
+  calls back to a specific word, image, or claim from the opening hook when
+  it doesn't force an unnatural fit (live-canary fix, prisoners/forgery
+  counterfeiting review, `PROMPT_VERSION` 5.9 → 6.0 —
+  `code_report/short_form_review_feedback_gap_analysis.md`; a real review
+  flagged low rewatch/loop appeal on a script that otherwise satisfied every
+  existing ending rule). Never reintroduce information the story already
+  resolved just to manufacture a callback. Deliberately NOT added to
+  `_SHORT_EPISODE_SYSTEM_PROMPT` (the per-part planner path) — its ending is
+  a mandatory forward-momentum cliffhanger to the next part, not a
+  resolution a callback would suit.
 
 Short episode visual remap prompts must:
 
@@ -10734,6 +11061,9 @@ SHORT_VISUAL_HOLD_CAP_FORCED_DESPITE_REAL_ANCHOR
 AUDIO_DESIGN_SFX_CUE_SKIPPED_SOMBER_CONTENT
 STORYBOARD_REAL_ANCHOR_EXTENDED_TO_SENTENCE_END
 AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC
+STORYBOARD_LONG_FALLBACK_BEAT_FLAGGED
+STORYBOARD_LONG_FALLBACK_BEAT_SPLIT
+STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED
 ```
 
 Rules:

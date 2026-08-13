@@ -384,6 +384,12 @@ class ExtractResolvedSfxCuesTest(unittest.TestCase):
         self.assertEqual(cues[0], {
             "path": "cache/x/a.mp3", "start_ms": 1000, "duration_ms": 500,
             "volume": planner._DEFAULT_SFX_VOLUME,
+            # Live-canary fix (prisoners/forgery counterfeiting review):
+            # per-cue duck-strength classification, defaults to "impact" —
+            # the pre-existing flat duck behavior — when a beat carries no
+            # sfx_duck_class at all (see test_ambience_beat_derived_runs.py's
+            # sibling coverage and CLAUDE.md §7.9).
+            "duck_class": "impact",
         })
 
     def test_no_resolved_beats_returns_empty_list(self):

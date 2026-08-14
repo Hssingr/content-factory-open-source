@@ -6,7 +6,14 @@ from app.services.claude_client import call_claude, call_claude_structured
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "1.7"  # v1.7: added "caricature" image_style preset (operator request).
+PROMPT_VERSION = "1.8"  # v1.8: renamed the "caricature" image_style preset to
+                        #        "premium_realistic_3d_cartoon" (operator request).
+                        #        _IMAGE_STYLE_VALUES swaps "caricature" for
+                        #        "premium_realistic_3d_cartoon", mirrored in
+                        #        app/ui/src/constants.js IMAGE_STYLE_OPTIONS and Agent 4's
+                        #        storyboard prompt vocabulary/negative-constraints table
+                        #        (agent4_visuals/system_prompt.py).
+                        # v1.7: added "caricature" image_style preset (operator request).
                         #        _IMAGE_STYLE_VALUES gains "caricature", mirrored in
                         #        app/ui/src/constants.js IMAGE_STYLE_OPTIONS and Agent 4's
                         #        storyboard prompt vocabulary/negative-constraints table
@@ -251,7 +258,7 @@ _VISUAL_STYLE_VALUES = [
 _IMAGE_STYLE_VALUES = [
     "photorealistic", "cinematic_realism", "dark_realistic", "vintage_film",
     "digital_art", "cinematic_cartoon", "oil_painting", "watercolor", "anime",
-    "caricature",
+    "premium_realistic_3d_cartoon",
 ]
 # Mirrors app/ui/src/constants.js TONES exactly, same reason as the two style
 # lists above: recommended_tone/editable_config.tone were previously free

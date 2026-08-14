@@ -11,7 +11,18 @@ from app.services.claude_client import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "6.0"  # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
+PROMPT_VERSION = "6.1"  # v6.1: renamed the "caricature" image_style vocabulary entry to
+                        #        "premium_realistic_3d_cartoon" (operator request) — the
+                        #        "Recognized values" list now describes a high-end
+                        #        Pixar/DreamWorks-style 3D-rendered look (realistic lighting/
+                        #        materials/depth, stylized proportions, not a literal
+                        #        photographic likeness), it stays in the TECHNICAL step's
+                        #        illustrated/painted-styles list (never suffixed with "sharp
+                        #        focus, no motion blur" or "photorealistic"), and its
+                        #        _IMAGE_STYLE_NEGATIVE_CONSTRAINTS entry was rewritten to
+                        #        match — same pattern v5.6 used to add "caricature" in the
+                        #        first place.
+                        # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
                         #        transition_to_next guidance rewritten around narrative
                         #        continuity (a genuine unbridged time/location pivot) instead
                         #        of environment-field equality, which was too blunt and risked
@@ -319,7 +330,7 @@ _IMAGE_STYLE_NEGATIVE_CONSTRAINTS: dict[str, str] = {
     "oil_painting":       "no photorealistic photography, no clean digital/vector look, no anime, no flat cartoon shading",
     "watercolor":         "no photorealistic photography, no clean digital/vector look, no anime, no flat cartoon shading, no heavy black outlines",
     "anime":              "no photorealistic photography, no live-action imagery, no Western flat-cartoon look, no painterly oil/watercolor texture",
-    "caricature":         "no photorealistic photography, no live-action imagery, no anime linework, no flat clean digital-art look — exaggerated, satirical caricature proportions and features, not a realistic likeness",
+    "premium_realistic_3d_cartoon": "no photorealistic photography, no live-action photography, no anime linework, no flat 2D cartoon look, no comic-book panel borders — polished 3D-rendered character and environment design with realistic lighting, materials, and depth, stylized proportions, not a literal photographic likeness",
 }
 
 
@@ -479,8 +490,9 @@ message, apply them as consistent stylistic constraints across every beat:
     color fills, stylized (not anime, not comic-panel) — friendlier and less
     detailed than digital_art; "oil_painting" → textured classical brushwork;
     "watercolor" → soft translucent washes; "anime" → anime-influenced rendering,
-    bold outlines; "caricature" → exaggerated, satirical caricature illustration with
-    playful oversized features and expressive proportions, not a realistic likeness.
+    bold outlines; "premium_realistic_3d_cartoon" → high-end 3D-rendered animation
+    look (Pixar/DreamWorks-style) with realistic lighting, materials, and depth,
+    and polished stylized character proportions, not a literal photographic likeness.
   - Weave these as stylistic constraints into flux_prompt (append one short style
     clause, e.g. "documentary photography, naturalistic lighting"), color_grade
     (match the mood), and effect choices — NEVER at the cost of Principle A
@@ -708,7 +720,7 @@ Build every flux_prompt in this exact order (50–80 words total):
      photorealistic). For photographic styles ("photorealistic", "cinematic_realism",
      "dark_realistic", "vintage_film") end with "sharp focus, no motion blur"; for
      illustrated/painted styles ("digital_art", "cinematic_cartoon", "oil_painting", "watercolor",
-     "anime", "caricature") name the medium instead and NEVER write "photorealistic". Always: no people unless
+     "anime", "premium_realistic_3d_cartoon") name the medium instead and NEVER write "photorealistic". Always: no people unless
      motif=face/hands; no logos, no text in frame, no brand names.
 
 Color grade integration — the flux_prompt MUST produce a base image compatible with the grade:

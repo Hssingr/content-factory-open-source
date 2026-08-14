@@ -137,8 +137,8 @@ export const IMAGE_STYLE_OPTIONS = [
     description: 'Soft, painterly images with translucent washes of colour. Suits nostalgic, historical, or emotionally gentle storytelling.' },
   { value: 'anime',             label: 'Anime',
     description: 'Japanese animation style with bold outlines, expressive characters, and vibrant colour palettes.' },
-  { value: 'caricature',        label: 'Caricature',
-    description: 'Exaggerated, satirical illustration with playful oversized features and expressive proportions — not a realistic likeness. Suits humorous, personality-driven, or lighthearted storytelling.' },
+  { value: 'premium_realistic_3d_cartoon', label: 'Premium Realistic 3D Cartoon',
+    description: 'High-end, Pixar/DreamWorks-style 3D animation — polished character and environment design with realistic lighting, materials, and depth. Suits premium, high-production-value storytelling across most genres.' },
 ]
 
 // Narration perspective/register (roadmap 4a / audit P1-9). Persisted to

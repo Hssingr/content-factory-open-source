@@ -7,7 +7,10 @@ from app.services.script_checks import split_sentences
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "6.0"  # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
+PROMPT_VERSION = "6.1"  # v6.1: explicit hook_character_name lets the hook image use the
+                        #        canonical identity even when narration initially says
+                        #        "a man"/"a woman" instead of repeating the proper name.
+                        # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
                         #        _SOLO_SHORT_SYSTEM_PROMPT gains a soft, non-blocking
                         #        preference for a closing line that calls back to the opening
                         #        hook when it doesn't force an unnatural fit — a real review
@@ -565,6 +568,10 @@ Rules:
   identity so every generated image depicts them consistently. Maximum 5 characters.
   Return an empty list for an event-focused or ensemble story with no describable
   individual character — never force one.
+- hook_character_name: exact `name` from character_descriptors when the opening
+  hook visually depicts that known character, even if hook prose initially calls
+  them "a man" or "a woman". Otherwise return an empty string. This is an image
+  identity link, not permission to invent a person who is absent from the hook.
 - era_setting: one concise phrase naming this story's historical period AND physical
   setting (e.g. "6th-century Byzantine Constantinople", "1920s rural American
   Midwest", "contemporary/present-day, unspecified U.S. city"). Used to keep every
@@ -585,6 +592,7 @@ _STORY_BLUEPRINT_SCHEMA: dict = {
     "type": "object",
     "properties": {
         "hook":                   {"type": "string"},
+        "hook_character_name":    {"type": "string"},
         "central_question":       {"type": "string"},
         "major_turns":            {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 5},
         "final_payoff":           {"type": "string"},
@@ -622,7 +630,7 @@ _STORY_BLUEPRINT_SCHEMA: dict = {
         "protagonist_gender": {"type": "string", "enum": ["feminine", "masculine", "unspecified"]},
     },
     "required": [
-        "hook", "central_question", "major_turns", "final_payoff", "midpoint_retention_trap",
+        "hook", "hook_character_name", "central_question", "major_turns", "final_payoff", "midpoint_retention_trap",
         "comment_trigger", "suggested_section_count", "suggested_title",
         "character_descriptors", "era_setting", "protagonist_gender",
     ],

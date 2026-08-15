@@ -32,7 +32,7 @@ class FailingSyncClient:
     def __init__(self, key: str | None = None) -> None:
         self.key = key
 
-    def run(self, endpoint: str, arguments: dict, timeout: float) -> dict:
+    def submit(self, endpoint: str, arguments: dict, headers: dict):
         raise StubFalClientError("stubbed fal outage")
 
 
@@ -43,6 +43,43 @@ _STUB_FAL_CLIENT = types.SimpleNamespace(
 
 
 class FluxFailureLoggingTest(unittest.TestCase):
+    def test_reference_request_never_enters_generic_safe_prompt_cascade(self) -> None:
+        original_key = flux_client.settings.fal_key
+        flux_client.settings.fal_key = "stub-key"
+        try:
+            with patch.object(flux_client, "_call_fal", return_value=None) as call:
+                result = flux_client.generate_beat_image(
+                    "cinematic cartoon, Elon Musk entering an office",
+                    0,
+                    "content-1",
+                    model_key="seedream_5_pro_edit",
+                    reference_image_urls=("https://example.test/elon.jpg",),
+                    allow_prompt_fallback=False,
+                )
+        finally:
+            flux_client.settings.fal_key = original_key
+        self.assertIsNone(result)
+        call.assert_called_once()
+        self.assertNotIn("no people", call.call_args.args[0].lower())
+
+    def test_identical_shortened_prompt_is_not_submitted_twice(self) -> None:
+        original_key = flux_client.settings.fal_key
+        flux_client.settings.fal_key = "stub-key"
+        try:
+            with (
+                patch.object(flux_client, "_call_fal", return_value=None) as call,
+                patch.object(flux_client.time, "sleep"),
+                self.assertLogs("app.services.flux_client", level="ERROR") as logs,
+            ):
+                result = flux_client.generate_beat_image(
+                    "one short prompt", 0, "content-1", allow_safe_fallback=False,
+                )
+        finally:
+            flux_client.settings.fal_key = original_key
+        self.assertIsNone(result)
+        call.assert_called_once()
+        self.assertIn("prompt cascade exhausted", "\n".join(logs.output))
+
     def test_call_fal_logs_exception_type_and_message_before_returning_none(self) -> None:
         def fail_if_downloaded(*args, **kwargs):
             raise AssertionError("httpx.get should not run after a fal client failure")

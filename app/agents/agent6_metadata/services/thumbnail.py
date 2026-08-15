@@ -29,6 +29,7 @@ from app.agents.agent6_metadata import system_prompt
 from app.config import settings
 from app.models import ChannelConfig, ChannelPlatform, Content
 from app.services import flux_client
+from app.services.image_model_registry import resolve_model_alias
 
 logger = logging.getLogger(__name__)
 
@@ -75,13 +76,35 @@ _PROBE_MISSING_CODEPOINT = ""
 
 
 def _resolve_model_key() -> flux_client.ModelKey:
-    """Check 3 decision: "dev" tier when the operator's existing global
-    kill switches allow it, else "schnell" — reuses
-    IMAGE_ROUTING_ENABLED/IMAGE_ROUTING_ALLOW_DEV exactly as Agent 4's beat
-    router does, rather than a third, thumbnail-specific env var."""
-    if settings.image_routing_enabled and settings.image_routing_allow_dev:
-        return "dev"
-    return "schnell"
+    """Use the shared tier bindings: HIGH, then DEFAULT, then CHEAP —
+    skipping any binding whose provider cannot return the exact pixel
+    dimensions ``_validate_raw_thumbnail()`` hard-requires.
+
+    A ``size_mode="named_preset"`` or ``"aspect_ratio"`` model (e.g. the
+    Seedream family) never receives the literal 1280x720 request at all —
+    it always fails the hard-equality dimension check, and a standalone
+    thumbnail has no downstream crop/letterbox step to absorb that drift
+    (unlike a storyboard beat, which only needs aspect-ratio parity). CHEAP
+    and DEFAULT default to exact-size providers, so this only changes
+    behavior when HIGH (or DEFAULT) is bound to a named-preset/aspect-ratio
+    model.
+    """
+    bindings = [settings.image_model_cheap]
+    if settings.image_routing_enabled:
+        bindings = [
+            settings.image_model_high, settings.image_model_default,
+            settings.image_model_cheap,
+        ]
+    for binding in bindings:
+        if not binding:
+            continue
+        model_key = resolve_model_alias(binding)
+        if flux_client.MODEL_CAPABILITIES[model_key]["size_mode"] == "image_size":
+            return model_key
+    # Every bound tier is a named-preset/aspect-ratio provider — fall back to
+    # CHEAP anyway so the existing non-fatal validate/retry/give-up path in
+    # generate_thumbnail_base_image() still applies (logged, never crashes).
+    return resolve_model_alias(settings.image_model_cheap)
 
 
 def _validate_raw_thumbnail(relative_path: str) -> tuple[bool, str]:

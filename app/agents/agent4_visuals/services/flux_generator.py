@@ -51,8 +51,10 @@ from app.services.flux_client import (
     DEFAULT_WIDTH as _DEFAULT_WIDTH,
     DEFAULT_HEIGHT as _DEFAULT_HEIGHT,
     ENV_SAFE_PROMPTS as _ENV_SAFE_PROMPTS,
+    ImageContentPolicyViolation,
     generate_beat_image,
 )
+from app.services.image_model_registry import MODEL_CAPABILITIES, resolve_model_alias
 
 logger = logging.getLogger(__name__)
 
@@ -509,15 +511,20 @@ def generate_beat_image_with_routing(
     route = image_router.select_route(
         beat, content_id,
         routing_enabled=settings.image_routing_enabled,
-        allow_dev=settings.image_routing_allow_dev,
-        allow_pro=settings.image_routing_allow_pro,
-        max_pro_per_content=settings.image_routing_max_pro_per_content,
-        # Pro budget counts every pro-family selection (robust to a future
-        # tier being made selectable), not just the pro_1_1 key.
-        pro_used_so_far=sum(
-            count for key, count in tier_counts.items() if key.startswith("pro")
-        ),
+        cheap_binding=settings.image_model_cheap,
+        default_binding=settings.image_model_default,
+        high_binding=settings.image_model_high,
+        identity_binding=settings.image_model_identity,
+        default_threshold=settings.image_routing_default_threshold,
+        high_threshold=settings.image_routing_high_threshold,
+        cover_frame_floor=settings.image_routing_cover_frame_floor,
     )
+    beat["routing_reason"] = route.reason
+    beat["image_complexity_tier"] = route.complexity_tier
+    beat["image_complexity_score"] = route.complexity_score
+    beat["image_complexity_facts"] = route.complexity_facts or {}
+    beat["image_complexity_contributions"] = route.complexity_contributions or {}
+    beat["identity_required"] = route.identity_required
 
     # Honor the router's reuse decision: a beat whose media_url is already a
     # local cache/ path is returned as-is — no generation call, no tier count.
@@ -530,6 +537,7 @@ def generate_beat_image_with_routing(
     if route.source == "reuse":
         existing_url = beat.get("media_url") or ""
         if existing_url and (Path(settings.media_path) / existing_url).is_file():
+            beat["selected_model"] = "reuse"
             return existing_url
         logger.warning(
             "IMAGE_ROUTE_REUSE_MISSING_ON_DISK content=%s beat=%s media_url=%s "
@@ -538,6 +546,7 @@ def generate_beat_image_with_routing(
         )
 
     model_key = route.model_key or _DEFAULT_MODEL_KEY
+    beat["selected_model"] = model_key
     # Counted at selection time, deliberately: a hard-failed Pro generation
     # still consumes Pro budget for this content run, so a flaky endpoint can
     # never turn the per-content cap into an unbounded retry spend.
@@ -546,10 +555,70 @@ def generate_beat_image_with_routing(
     idx         = beat.get("beat_order", beat.get("section_order", 0))
     prompt      = beat.get("flux_prompt", "")
     environment = beat.get("environment", "other")
-    return generate_beat_image(
-        prompt, idx, content_id, environment=environment, model_key=model_key,
-        width=width, height=height,
-    )
+    # Only resolve/upload reference images when the router actually routed
+    # this beat to a reference-capable IDENTITY model — every other tier's
+    # payload builder never reads reference_image_urls, so building (and,
+    # in _call_fal(), uploading) them for a non-identity route was a real
+    # fal.ai upload spent on every character-matched beat for no effect.
+    reference_image_urls: tuple[str, ...] = ()
+    if route.identity_required:
+        raw_references = beat.get("character_reference_images", [])
+        if isinstance(raw_references, str):
+            raw_references = [raw_references]
+        reference_image_urls = tuple(str(url) for url in raw_references if str(url))
+    identity_request = bool(reference_image_urls and route.identity_required)
+    try:
+        return generate_beat_image(
+            prompt, idx, content_id, environment=environment, model_key=model_key,
+            width=width, height=height, reference_image_urls=reference_image_urls,
+            allow_safe_fallback=not identity_request,
+            allow_prompt_fallback=not identity_request,
+            propagate_content_policy=identity_request,
+        )
+    except ImageContentPolicyViolation:
+        fallback_binding = settings.image_model_identity_fallback
+        if not (
+            identity_request
+            and beat.get("reference_verified_real_person")
+            and fallback_binding
+        ):
+            logger.error(
+                "IDENTITY_POLICY_REJECTED_NO_FALLBACK content=%s beat=%s model=%s "
+                "verified_real_person=%s",
+                content_id, idx, model_key,
+                bool(beat.get("reference_verified_real_person")),
+            )
+            return None
+        fallback_model = resolve_model_alias(fallback_binding)
+        if fallback_model == model_key:
+            logger.error(
+                "IDENTITY_POLICY_REJECTED_NO_DISTINCT_FALLBACK content=%s beat=%s model=%s",
+                content_id, idx, model_key,
+            )
+            return None
+        logger.warning(
+            "IDENTITY_POLICY_MODEL_FALLBACK content=%s beat=%s primary_model=%s "
+            "fallback_model=%s reason=partner_content_policy_rejection",
+            content_id, idx, model_key, fallback_model,
+        )
+        tier_counts[fallback_model] = tier_counts.get(fallback_model, 0) + 1
+        beat["selected_model"] = fallback_model
+        beat["routing_reason"] = "identity_policy_fallback"
+        try:
+            return generate_beat_image(
+                prompt, idx, content_id, environment=environment,
+                model_key=fallback_model, width=width, height=height,
+                reference_image_urls=reference_image_urls,
+                allow_safe_fallback=False, allow_prompt_fallback=False,
+                propagate_content_policy=True,
+            )
+        except ImageContentPolicyViolation:
+            logger.error(
+                "IDENTITY_POLICY_FALLBACK_REJECTED content=%s beat=%s model=%s "
+                "reason=content_policy_violation",
+                content_id, idx, fallback_model,
+            )
+            return None
 
 
 def _append_composition_variation(prompt: str, occurrence: int) -> tuple[str, str]:
@@ -754,6 +823,23 @@ def _build_defect_rewrite_prompt(beat: dict, idx: int) -> str:
     return preserve_character_descriptor_lines(beat, rewritten)
 
 
+def _generation_model_key_for_healing(beat: dict) -> str:
+    """Return a real, generation-capable model key for a heal/hard-retry call.
+
+    ``beat["selected_model"]`` is the literal string ``"reuse"`` for a beat
+    whose cache/ image was reused rather than generated
+    (``image_router.select_route()``'s reuse route never computes a
+    ``model_key`` at all — there is nothing to generate). That sentinel is
+    not a key in ``MODEL_CAPABILITIES``; passing it straight through to
+    ``generate_beat_image()`` raises ``KeyError`` the moment a reused image
+    later turns out to be pixel-defective and needs healing. Fall back to
+    the default generation model whenever ``selected_model`` isn't itself a
+    real, routable model key.
+    """
+    model_key = beat.get("selected_model")
+    return model_key if model_key in MODEL_CAPABILITIES else _DEFAULT_MODEL_KEY
+
+
 def _ensure_beat_image_healthy(
     beat: dict,
     path: str,
@@ -820,7 +906,9 @@ def _ensure_beat_image_healthy(
             prompt, idx, content_id,
             environment=environment,
             cache_key_extra=f"heal{attempt}:{code}:{idx}",
+            model_key=_generation_model_key_for_healing(beat),
             width=width, height=height,
+            reference_image_urls=tuple(beat.get("character_reference_images") or ()),
         )
         if not new_path:
             logger.warning(
@@ -974,7 +1062,9 @@ def generate_all_beat_images(
                 "", idx, content_id,
                 environment=beat.get("environment", "other"),
                 cache_key_extra=f"hard_retry:{idx}",
+                model_key=_generation_model_key_for_healing(beat),
                 width=width, height=height,
+                reference_image_urls=tuple(beat.get("character_reference_images") or ()),
             )
         if path:
             path = _dedupe_generated_image_once(

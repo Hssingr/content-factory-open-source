@@ -16,6 +16,29 @@ def _transcript():
 def _run(is_short_episode: bool):
     raw = [{"beat_order": 0, "start_hint": "one two", "end_hint": "nine ten"}]
     observed = {}
+    generation_calls = 0
+
+    def fake_batch(**kwargs):
+        nonlocal generation_calls
+        generation_calls += 1
+        if generation_calls == 1:
+            beats = raw
+        else:
+            beats = [
+                {
+                    "beat_order": i,
+                    "start_hint": f"new moment {generation_calls} {i}",
+                    "end_hint": f"new ending {generation_calls} {i}",
+                    "visual_intent": f"new action {generation_calls} {i}",
+                    "flux_prompt": f"new composition {generation_calls} {i}",
+                }
+                for i in range(kwargs["target_beat_count"])
+            ]
+        return (
+            {"beats": beats, "overall_style": ""},
+            {"output_tokens": 1},
+            {"input_tokens": 1, "elapsed_ms": 1, "attempt_count": 1},
+        )
 
     def fake_map(beats, transcript, duration_ms, **kwargs):
         observed["map_cap"] = kwargs["max_hold_ms"]
@@ -29,11 +52,7 @@ def _run(is_short_episode: bool):
 
     with (
         patch.object(storyboard, "_split_voice_script_into_segments", return_value=[("[FULL]", "one two three")]),
-        patch.object(storyboard, "generate_storyboard_batch", return_value=(
-            {"beats": raw, "overall_style": ""},
-            {"output_tokens": 1},
-            {"input_tokens": 1, "elapsed_ms": 1, "attempt_count": 1},
-        )),
+        patch.object(storyboard, "generate_storyboard_batch", side_effect=fake_batch),
         patch.object(storyboard, "_harden_hints", side_effect=lambda beats, *_a, **_k: (beats, {
             "total_hints": 0, "valid_hints": 0, "invalid_hints": 0,
         })),
@@ -80,4 +99,3 @@ def test_parent_still_uses_parent_cap():
     # None means map_storyboard_beats_to_timestamps() falls back to
     # _MIN_FALLBACK_HOLD_MS internally — see its own default logic).
     assert observed["min_fallback_hold_ms"] is None
-

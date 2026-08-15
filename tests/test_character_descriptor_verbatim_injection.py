@@ -63,6 +63,71 @@ def test_multiple_person_beats_receive_byte_identical_canonical_substrings():
            beats[1][flux_generator.CANONICAL_CHARACTER_DESCRIPTOR_KEY][0].encode()
 
 
+def test_verified_real_person_provenance_reaches_matching_identity_beats():
+    blueprint = {
+        "character_descriptors": [{
+            **MARA,
+            "reference_image": "cache/cid/mara.jpg",
+            "reference_verified_real_person": True,
+        }],
+    }
+    matching, unrelated = _inject_character_descriptors(
+        [_person(0, "opens the archive door"), {
+            **_person(1, "waits outside"),
+            "visual_intent": "An unknown visitor waits outside",
+            "flux_prompt": "cinematic cartoon illustration, an unknown visitor waits outside",
+        }],
+        blueprint,
+    )
+    assert matching["character_reference_images"] == ["cache/cid/mara.jpg"]
+    assert matching["reference_verified_real_person"] is True
+    assert "reference_verified_real_person" not in unrelated
+
+
+def test_unique_surname_resolves_to_canonical_character_reference():
+    blueprint = {"character_descriptors": [{**MARA, "reference_image": "cache/cid/mara.jpg"}]}
+    surname_beat = _person(2, "opens a door")
+    surname_beat["visual_intent"] = "Voss opens the archive door"
+    surname_beat["flux_prompt"] = "cinematic cartoon illustration, Voss opening an archive door"
+    result = _inject_character_descriptors([surname_beat], blueprint)[0]
+    assert result["matched_character_names"] == ["Mara Voss"]
+    assert result["character_reference_images"] == ["cache/cid/mara.jpg"]
+
+
+def test_explicit_hook_character_grounds_anonymous_opening_in_identity():
+    blueprint = {
+        "hook_character_name": "Mara Voss",
+        "character_descriptors": [{**MARA, "reference_image": "cache/cid/mara.jpg"}],
+    }
+    hook = {
+        **_person(0, "carries a brass case through the lobby"),
+        "visual_category": "object",
+        "visual_intent": "A woman carries a brass case through the lobby",
+        "flux_prompt": "cinematic cartoon illustration, hands carrying a brass case through a lobby",
+    }
+    result = _inject_character_descriptors([hook], blueprint)[0]
+    assert result["visual_category"] == "person"
+    assert result["matched_character_names"] == ["Mara Voss"]
+    assert result["character_reference_images"] == ["cache/cid/mara.jpg"]
+    assert CANONICAL in result["flux_prompt"]
+
+
+def test_legacy_hook_uses_unique_character_prop_to_resolve_anonymous_subject():
+    blueprint = {
+        "hook": "A woman carries a brass compass through the station",
+        "character_descriptors": [{**MARA, "reference_image": "cache/cid/mara.jpg"}],
+    }
+    hook = {
+        **_person(0, "carries a brass compass through the station"),
+        "visual_category": "object",
+        "visual_intent": "A woman carries a brass compass through the station",
+        "flux_prompt": "cinematic cartoon illustration, hands carrying a brass compass",
+    }
+    result = _inject_character_descriptors([hook], blueprint)[0]
+    assert result["matched_character_names"] == ["Mara Voss"]
+    assert result["character_reference_images"] == ["cache/cid/mara.jpg"]
+
+
 def test_descriptor_survives_sanitizer_defect_rewrite_and_duplicate_repair():
     beat = _person(2, "sorts a case file")
     beat["motif"] = "document"

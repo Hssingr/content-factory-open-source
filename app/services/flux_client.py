@@ -41,84 +41,9 @@ import fal_client
 import httpx
 
 from app.config import settings
+from app.services.image_model_registry import MODEL_CAPABILITIES, ModelKey, SafetyMode, SizeMode
 
 logger = logging.getLogger(__name__)
-
-# ── Model capability table (moved from image_router.py) ─────────────────────
-# Endpoints verified against official fal.ai docs during Phase 14.5
-# (code_report/phase_14_5_model_routing_feasibility.md). Defaults intentionally
-# preserve the repo's existing Schnell behavior (8 steps) rather than fal.ai's
-# own documented Schnell default (4) — constraint: preserve existing behavior.
-ModelKey = Literal["schnell", "dev", "pro_1_1", "pro_1_1_ultra", "flux_2_pro"]
-SizeMode = Literal["image_size", "aspect_ratio"]
-SafetyMode = Literal["enable_safety_checker", "safety_tolerance", "both"]
-
-MODEL_CAPABILITIES: dict[ModelKey, dict] = {
-    "schnell": {
-        # Intentionally NOT updated to fal.ai's current documented endpoint
-        # name ("fal-ai/flux/schnell", per Phase 14.5's research) — this is
-        # the exact literal string used in real production calls since before
-        # Phase 14.6 introduced this table. Changing it would be a
-        # live-behavior change this phase cannot verify (no live fal.ai calls
-        # are permitted here; Phase 14.5 flagged this exact endpoint-name
-        # discrepancy as needing an operator-run live canary before ever
-        # changing it). Preserve-default-behavior wins.
-        "endpoint": "fal-ai/flux-1/schnell",
-        "size_mode": "image_size",
-        "supports_steps": True,
-        "default_steps": 8,
-        "supports_guidance": False,
-        "default_guidance": None,
-        "supports_seed": True,
-        "safety_mode": "enable_safety_checker",
-        "output_formats": ("jpeg", "png"),
-    },
-    "dev": {
-        "endpoint": "fal-ai/flux/dev",
-        "size_mode": "image_size",
-        "supports_steps": True,
-        "default_steps": 28,
-        "supports_guidance": True,
-        "default_guidance": 3.5,
-        "supports_seed": True,
-        "safety_mode": "enable_safety_checker",
-        "output_formats": ("jpeg", "png"),
-    },
-    "pro_1_1": {
-        "endpoint": "fal-ai/flux-pro/v1.1",
-        "size_mode": "image_size",
-        "supports_steps": True,
-        "default_steps": 28,
-        "supports_guidance": True,
-        "default_guidance": 3.5,
-        "supports_seed": True,
-        "safety_mode": "safety_tolerance",
-        "output_formats": ("jpeg", "png"),
-        "max_side": 1440,
-    },
-    "pro_1_1_ultra": {
-        "endpoint": "fal-ai/flux-pro/v1.1-ultra",
-        "size_mode": "aspect_ratio",
-        "supports_steps": False,
-        "default_steps": None,
-        "supports_guidance": False,
-        "default_guidance": None,
-        "supports_seed": True,
-        "safety_mode": "safety_tolerance",
-        "output_formats": ("jpeg", "png"),
-    },
-    "flux_2_pro": {
-        "endpoint": "fal-ai/flux-2-pro",
-        "size_mode": "image_size",
-        "supports_steps": False,
-        "default_steps": None,
-        "supports_guidance": False,
-        "default_guidance": None,
-        "supports_seed": True,
-        "safety_mode": "both",
-        "output_formats": ("jpeg", "png"),
-    },
-}
 
 _DEFAULT_SAFETY_TOLERANCE = "2"  # fal.ai Pro-family enum (1=strictest .. 6=most permissive)
 _FAL_SIZE_MULTIPLE = 16
@@ -133,7 +58,6 @@ DEFAULT_MODEL_KEY: ModelKey = "schnell"
 DEFAULT_WIDTH = 1920
 DEFAULT_HEIGHT = 1080
 RETRY_DELAY_SEC = 2.0
-GENERATION_TIMEOUT_SEC = 60.0
 DOWNLOAD_TIMEOUT_SEC = 20.0
 
 # ── Safe fallback prompts by environment (moved from flux_generator.py) ─────
@@ -202,6 +126,19 @@ ENV_SAFE_PROMPTS: dict[str, str] = {
 }
 
 
+class ImageContentPolicyViolation(RuntimeError):
+    """Provider moderation rejection that permits a model fallback, not rewriting."""
+
+
+def _is_content_policy_violation(exc: Exception) -> bool:
+    message = str(exc).casefold()
+    return any(marker in message for marker in (
+        "content_policy_violation",
+        "partner_validation_failed",
+        "material flagged by a content checker",
+    ))
+
+
 def build_fal_payload(
     model_key: ModelKey,
     prompt: str,
@@ -211,6 +148,7 @@ def build_fal_payload(
     aspect_ratio: str = "16:9",
     seed: int | None = None,
     output_format: Literal["jpeg", "png"] = "jpeg",
+    reference_image_urls: tuple[str, ...] = (),
 ) -> dict:
     """Build a fal.ai request payload containing only the fields the chosen
     model's capability entry supports — never a fixed Schnell-shaped dict.
@@ -219,11 +157,48 @@ def build_fal_payload(
     """
     caps = MODEL_CAPABILITIES[model_key]
 
-    payload: dict = {
-        "prompt": prompt,
-        "num_images": 1,
-        "output_format": output_format,
-    }
+    payload: dict = {"prompt": prompt, "num_images": 1}
+
+    if model_key in {"seedream_4_5", "seedream_5_lite"}:
+        payload["image_size"] = _seedream_size_preset(width, height)
+        if seed is not None:
+            payload["seed"] = seed
+        payload["enable_safety_checker"] = True
+        return payload
+
+    if model_key in {"seedream_5_pro", "seedream_5_pro_edit"}:
+        payload["image_size"] = _seedream_size_preset(width, height)
+        payload["enable_safety_checker"] = True
+        payload["output_format"] = output_format
+        if model_key == "seedream_5_pro_edit":
+            if not reference_image_urls:
+                raise ValueError("Seedream 5 Pro Edit requires at least one reference image URL")
+            payload["image_urls"] = list(reference_image_urls)
+        return payload
+
+    if model_key == "nano_banana_2_edit":
+        if not reference_image_urls:
+            raise ValueError("Nano Banana 2 Edit requires at least one reference image URL")
+        payload.update({
+            "aspect_ratio": _resolve_aspect_ratio(width, height, aspect_ratio),
+            "output_format": output_format,
+            "image_urls": list(reference_image_urls),
+            "resolution": "1K",
+            "limit_generations": True,
+        })
+        if seed is not None:
+            payload["seed"] = seed
+        return payload
+
+    if model_key == "gpt_image_2_medium":
+        payload.update({
+            "image_size": _legal_image_size_for_model(model_key, width, height),
+            "quality": "medium",
+            "output_format": output_format,
+        })
+        return payload
+
+    payload["output_format"] = output_format
 
     if caps["size_mode"] == "image_size":
         payload["image_size"] = _legal_image_size_for_model(model_key, width, height)
@@ -257,6 +232,12 @@ def build_fal_payload(
 
 def _round_to_multiple(value: float, multiple: int = _FAL_SIZE_MULTIPLE) -> int:
     return max(multiple, int(round(value / multiple)) * multiple)
+
+
+def _seedream_size_preset(width: int, height: int) -> str:
+    if width == height:
+        return "square_hd"
+    return "landscape_16_9" if width > height else "portrait_16_9"
 
 
 def _legal_image_size_for_model(model_key: ModelKey, width: int, height: int) -> dict[str, int]:
@@ -301,6 +282,7 @@ def build_cache_key_material(
     width: int = 1920,
     height: int = 1080,
     cache_key_extra: str = "",
+    reference_image_urls: tuple[str, ...] = (),
 ) -> str:
     """Build the hash input for the local Flux cache filename.
 
@@ -322,6 +304,8 @@ def build_cache_key_material(
         return f"{cache_key_extra}\n{prompt}" if cache_key_extra else prompt
 
     parts = [f"model={model_key}", f"size={width}x{height}"]
+    if reference_image_urls:
+        parts.append("references=" + "|".join(reference_image_urls))
     if cache_key_extra:
         parts.append(cache_key_extra)
     return "\n".join(parts) + "\n" + prompt
@@ -335,6 +319,7 @@ def _call_fal(
     model_key: ModelKey = DEFAULT_MODEL_KEY,
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
+    reference_image_urls: tuple[str, ...] = (),
 ) -> str | None:
     """Call one fal.ai Flux endpoint with a single prompt and save the result.
 
@@ -360,6 +345,7 @@ def _call_fal(
     cache_material = build_cache_key_material(
         model_key, prompt,
         width=width, height=height, cache_key_extra=cache_key_extra,
+        reference_image_urls=reference_image_urls,
     )
     prompt_hash = hashlib.sha256(cache_material.encode()).hexdigest()[:24]
     local_path  = cache_dir / f"{prompt_hash}.jpg"
@@ -367,21 +353,34 @@ def _call_fal(
     if local_path.exists():
         return str(local_path.relative_to(media_path))
 
-    payload = build_fal_payload(
-        model_key, prompt, width=width, height=height,
-    )
-    logger.debug(
-        "FAL_IMAGE_REQUEST_PREPARED model=%s endpoint=%s payload_keys=%s",
-        model_key, caps["endpoint"], sorted(payload.keys()),
-    )
-
     client = fal_client.SyncClient(key=settings.fal_key)
     try:
-        result = client.run(
+        prepared_references: tuple[str, ...] = tuple(
+            reference
+            if reference.startswith(("http://", "https://", "data:"))
+            else client.upload_file(str(media_path / reference))
+            for reference in reference_image_urls
+        )
+        payload = build_fal_payload(
+            model_key, prompt, width=width, height=height,
+            reference_image_urls=prepared_references,
+        )
+        logger.debug(
+            "FAL_IMAGE_REQUEST_PREPARED model=%s endpoint=%s payload_keys=%s",
+            model_key, caps["endpoint"], sorted(payload.keys()),
+        )
+        handle = client.submit(
             caps["endpoint"],
             arguments=payload,
-            timeout=GENERATION_TIMEOUT_SEC,
+            # Do not let fal re-run a failed worker behind our own explicit
+            # prompt fallback policy.
+            headers={"X-Fal-No-Retry": "1"},
         )
+        logger.info(
+            "FAL_IMAGE_SUBMITTED model=%s endpoint=%s request_id=%s",
+            model_key, caps["endpoint"], handle.request_id,
+        )
+        result = handle.get()
         images = result.get("images") or []
         if not images or not images[0].get("url"):
             return None
@@ -399,6 +398,8 @@ def _call_fal(
             "FAL_IMAGE_FAILED model=%s endpoint=%s exception_type=%s exception_message=%s",
             model_key, caps["endpoint"], type(exc).__name__, str(exc),
         )
+        if _is_content_policy_violation(exc):
+            raise ImageContentPolicyViolation(str(exc)) from exc
         return None
 
 
@@ -411,6 +412,10 @@ def generate_beat_image(
     model_key: ModelKey = DEFAULT_MODEL_KEY,
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
+    reference_image_urls: tuple[str, ...] = (),
+    allow_safe_fallback: bool = True,
+    allow_prompt_fallback: bool = True,
+    propagate_content_policy: bool = False,
 ) -> str | None:
     """Generate a Flux image for one storyboard beat (or any other caller —
     the name is kept for backward compatibility with every existing Agent 4
@@ -460,36 +465,70 @@ def generate_beat_image(
     short_prompt = " ".join(flux_prompt.split()[:40]) if flux_prompt else ""
     safe_prompt  = ENV_SAFE_PROMPTS.get(environment, ENV_SAFE_PROMPTS["other"])
 
-    cascade = [
-        ("full",      flux_prompt   if flux_prompt else safe_prompt),
-        ("shortened", short_prompt  if short_prompt else safe_prompt),
-        ("safe",      safe_prompt),
-    ]
+    cascade = [("full", flux_prompt if flux_prompt else safe_prompt)]
+    if allow_prompt_fallback:
+        cascade.append(("shortened", short_prompt if short_prompt else safe_prompt))
+    # A generic no-person environment prompt is never valid when the request
+    # carries a character reference. Preserve identity and channel style.
+    if allow_safe_fallback and not reference_image_urls:
+        cascade.append(("safe", safe_prompt))
 
     endpoint = MODEL_CAPABILITIES[model_key]["endpoint"]
+    attempts: list[tuple[str, str]] = []
+    seen_prompts: set[str] = set()
     for tier, prompt in cascade:
-        if not prompt:
+        normalized_prompt = " ".join(prompt.split())
+        if not normalized_prompt or normalized_prompt in seen_prompts:
             continue
+        seen_prompts.add(normalized_prompt)
+        attempts.append((tier, prompt))
+    for attempt_index, (tier, prompt) in enumerate(attempts):
         logger.debug(
             "Flux beat=%d content=%s endpoint=%s model=%s tier=%s prompt_words=%d "
             "size=%dx%d",
             beat_index, content_id, endpoint, model_key, tier, len(prompt.split()),
             width, height,
         )
-        path = _call_fal(
-            prompt, cache_dir, media_path, cache_key_extra=cache_key_extra,
-            model_key=model_key, width=width, height=height,
-        )
+        call_kwargs = {
+            "cache_key_extra": cache_key_extra,
+            "model_key": model_key,
+            "width": width,
+            "height": height,
+        }
+        # Preserve the long-standing mock/caller surface for ordinary
+        # text-to-image requests; the new argument is meaningful only for an
+        # actual reference-backed request.
+        if reference_image_urls:
+            call_kwargs["reference_image_urls"] = reference_image_urls
+        try:
+            path = _call_fal(prompt, cache_dir, media_path, **call_kwargs)
+        except ImageContentPolicyViolation:
+            if propagate_content_policy:
+                raise
+            logger.error(
+                "Flux beat=%d tier=%s failed — content policy violation; "
+                "prompt rewrites disabled",
+                beat_index, tier,
+            )
+            return None
         if path:
             logger.debug("Flux beat=%d tier=%s: saved %s", beat_index, tier, path)
             return path
-        logger.warning(
-            "Flux beat=%d tier=%s failed — trying next tier", beat_index, tier,
-        )
-        time.sleep(RETRY_DELAY_SEC)
+        if attempt_index + 1 < len(attempts):
+            next_tier = attempts[attempt_index + 1][0]
+            logger.warning(
+                "Flux beat=%d tier=%s failed — trying prompt_tier=%s",
+                beat_index, tier, next_tier,
+            )
+            time.sleep(RETRY_DELAY_SEC)
+        else:
+            logger.error(
+                "Flux beat=%d tier=%s failed — prompt cascade exhausted",
+                beat_index, tier,
+            )
 
     logger.error(
-        "Flux beat=%d content=%s: all 3 tiers failed (hard API/network error)",
-        beat_index, content_id,
+        "Flux beat=%d content=%s: all %d prompt attempts failed (hard API/network error)",
+        beat_index, content_id, len(attempts),
     )
     return None

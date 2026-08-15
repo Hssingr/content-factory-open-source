@@ -12,6 +12,7 @@ from app.agents.agent3_audio.services.tts import generate_audio, is_permanent_tt
 from app.agents.agent3_audio.services.storage import audio_path, save_audio, measure_audio_duration_ms
 from app.agents.agent3_audio.services.whisper import transcribe
 from app.services.local_run_paths import ensure_run_dirs
+from app.services.story_blueprint_resolution import resolve_effective_story_blueprint
 
 logger = logging.getLogger(__name__)
 
@@ -134,14 +135,7 @@ def _resolve_target_gender(content: Content, db: Session) -> str:
     ``_resolve_proper_nouns_for_content()`` (roadmap Phase B2, CLAUDE.md
     §11A.4) for the same parent/child blueprint-sharing need.
     """
-    blueprint = content.story_blueprint
-    is_short_episode = bool(getattr(content, "is_short_episode", False))
-    parent_content_id = getattr(content, "parent_content_id", None)
-    if is_short_episode and not blueprint and parent_content_id:
-        parent_content = db.get(Content, parent_content_id)
-        blueprint = parent_content.story_blueprint if parent_content else None
-
-    gender = (blueprint or {}).get("protagonist_gender")
+    gender = resolve_effective_story_blueprint(content, db).get("protagonist_gender")
     return gender if gender in _VALID_VOICE_GENDERS else _DEFAULT_VOICE_GENDER
 
 

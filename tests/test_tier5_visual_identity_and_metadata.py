@@ -20,11 +20,13 @@ from app.agents.agent4_visuals.subagents import storyboard
 
 
 class Tier5ImageRoutingTest(unittest.TestCase):
-    def test_operator_enabled_defaults_route_person_beat_to_dev(self) -> None:
+    def test_person_category_does_not_override_zero_complexity_facts(self) -> None:
         defaults = Settings(_env_file=None)
         self.assertTrue(defaults.image_routing_enabled)
-        self.assertTrue(defaults.image_routing_allow_dev)
-        self.assertFalse(defaults.image_routing_allow_pro)
+        self.assertEqual(defaults.image_model_cheap, "flux_2_flash")
+        self.assertEqual(defaults.image_model_default, "gpt_image_2_medium")
+        self.assertEqual(defaults.image_model_high, "seedream_5_pro")
+        self.assertEqual(defaults.image_model_identity, "seedream_5_pro_edit")
 
         route = image_router.select_route(
             {
@@ -33,13 +35,21 @@ class Tier5ImageRoutingTest(unittest.TestCase):
                 "beat_intensity": "medium",
                 "media_strategy": "flux_generated",
                 "media_url": "",
+                "subject_count": 1,
+                "subjects_must_differ": False,
+                "spatial_constraint": "none",
+                "physical_action": "none",
+                "render_risk": [],
             },
             "offline-test",
             routing_enabled=defaults.image_routing_enabled,
-            allow_dev=defaults.image_routing_allow_dev,
+            cheap_binding=defaults.image_model_cheap,
+            default_binding=defaults.image_model_default,
+            high_binding=defaults.image_model_high,
+            identity_binding=defaults.image_model_identity,
         )
-        self.assertEqual(route.model_key, "dev")
-        self.assertEqual(route.reason, "heuristic_qualified_dev")
+        self.assertEqual(route.model_key, "flux_2_flash")
+        self.assertIn("score=0", route.reason)
 
 
 class Tier5EraAwareDiversityTest(unittest.TestCase):

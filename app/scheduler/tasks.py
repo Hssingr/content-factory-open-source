@@ -44,9 +44,9 @@ _STALE_RECOVERY_MINUTES: dict[str, int] = {
     # thumbnail Flux generation. Per-call ceiling with retries: a structured
     # call (claude_client._MAX_RETRIES=3, _BACKOFF_BASE=2) worst-realistic
     # is roughly 3 attempts + ~7s of backoff sleep — call it ~1.5 min/call
-    # generously, so 24 calls ~= 36 min. The thumbnail's 3-tier fal.ai
-    # cascade (flux_client.GENERATION_TIMEOUT_SEC=60s, up to 2 attempts per
-    # thumbnail.py's own one-retry convention) adds up to ~4 min. Worst
+    # generously, so 24 calls ~= 36 min. The thumbnail's queued fal.ai
+    # generation plus thumbnail.py's own one-retry convention can add several
+    # minutes under provider load. Worst
     # realistic legitimate total ~40 min; 90 min leaves genuine margin
     # above that, matching every other entry's "must exceed the stage's
     # worst-case legitimate runtime" rule rather than reusing GENERATING_

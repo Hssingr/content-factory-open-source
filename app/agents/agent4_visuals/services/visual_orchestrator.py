@@ -60,6 +60,7 @@ from app.agents.agent4_visuals.services.flux_generator import (
     generate_beat_image,
     preserve_character_descriptor_lines,
 )
+from app.agents.agent4_visuals.services.character_refs import ensure_character_references
 from app.agents.agent4_visuals.services.media_validation import (
     REPAIRABLE_MEDIA_CODES,
     detect_image_pixel_defect,
@@ -70,6 +71,7 @@ from app.agents.agent4_visuals.services.visual_review import (
     generate_visual_review_html, save_beat_review_metadata,
 )
 from app.services.local_run_paths import ensure_run_dirs
+from app.services.story_blueprint_resolution import resolve_effective_story_blueprint
 from app.services.script_checks import SOLO_SHORT_SCRIPT_FORMAT
 from app.services.video_sections import load_video_sections
 from app.agents.agent4_visuals.system_prompt import (
@@ -107,30 +109,79 @@ def _strip_character_paraphrase(prompt: str, name: str) -> str:
 def _inject_character_descriptors(beats: list[dict], blueprint: dict | None) -> list[dict]:
     """Inject every referenced recurring character's canonical line verbatim."""
     descriptors = [
-        (str(entry.get("name") or "").strip(), canonical_character_descriptor(entry))
+        (
+            str(entry.get("name") or "").strip(),
+            canonical_character_descriptor(entry),
+            str(entry.get("reference_image") or "").strip(),
+            bool(entry.get("reference_verified_real_person", False)),
+        )
         for entry in ((blueprint or {}).get("character_descriptors") or [])
         if isinstance(entry, dict)
     ]
-    descriptors = [(name, line) for name, line in descriptors if name and line]
+    descriptors = [item for item in descriptors if item[0] and item[1]]
     if not descriptors:
         return beats
+    surname_counts: dict[str, int] = {}
+    for name, *_rest in descriptors:
+        surname = name.split()[-1].casefold()
+        surname_counts[surname] = surname_counts.get(surname, 0) + 1
+    hook_character = str((blueprint or {}).get("hook_character_name") or "").strip().casefold()
     for beat in beats:
-        if beat.get("visual_category") != "person":
-            continue
+        is_hook = int(beat.get("beat_order", beat.get("section_order", -1))) == 0
         original_prompt = str(beat.get("flux_prompt") or "")
         searchable = " ".join((original_prompt, str(beat.get("visual_intent") or "")))
-        matched = [
-            (name, line) for name, line in descriptors
-            if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", searchable, re.IGNORECASE)
-        ]
+        inferred_hook_character = hook_character
+        if is_hook and not inferred_hook_character:
+            # Backward compatibility for persisted blueprints: infer only from
+            # the hook beat's own visible prop, not the full multi-clause hook.
+            visible_tokens = set(re.findall(r"[a-z0-9]+", searchable.casefold()))
+            candidates = []
+            for entry in ((blueprint or {}).get("character_descriptors") or []):
+                accessory = str(entry.get("signature_accessory") or "").strip().casefold()
+                accessory_tokens = {
+                    token for token in re.findall(r"[a-z0-9]+", accessory)
+                    if len(token) >= 4 and token not in {
+                        "white", "black", "brown", "dark", "plain", "brass",
+                        "leather", "porcelain", "corporate", "wire", "rimmed",
+                        "with", "over", "under",
+                    }
+                }
+                if accessory_tokens & visible_tokens:
+                    candidates.append(str(entry.get("name") or "").strip().casefold())
+            if len(candidates) == 1:
+                inferred_hook_character = candidates[0]
+        if beat.get("visual_category") != "person" and not (is_hook and inferred_hook_character):
+            continue
+        matched = []
+        for name, line, reference, verified in descriptors:
+            surname = name.split()[-1]
+            aliases = [name]
+            if surname_counts[surname.casefold()] == 1:
+                aliases.append(surname)
+            matched_alias = next((
+                alias for alias in aliases
+                if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", searchable, re.IGNORECASE)
+            ), "")
+            if not matched_alias and is_hook and inferred_hook_character == name.casefold():
+                matched_alias = name
+            if matched_alias:
+                matched.append((name, line, reference, verified, matched_alias))
         if not matched:
             continue
+        beat["visual_category"] = "person"
         cleaned = original_prompt
         cleaned_intent = str(beat.get("visual_intent") or "")
-        for name, _line in matched:
-            cleaned = _strip_character_paraphrase(cleaned, name)
-            cleaned_intent = _strip_character_paraphrase(cleaned_intent, name)
-        beat[CANONICAL_CHARACTER_DESCRIPTOR_KEY] = [line for _name, line in matched]
+        for _name, _line, _reference, _verified, matched_alias in matched:
+            cleaned = _strip_character_paraphrase(cleaned, matched_alias)
+            cleaned_intent = _strip_character_paraphrase(cleaned_intent, matched_alias)
+        beat[CANONICAL_CHARACTER_DESCRIPTOR_KEY] = [line for _name, line, _ref, _verified, _alias in matched]
+        beat["matched_character_names"] = [name for name, _line, _ref, _verified, _alias in matched]
+        beat["character_reference_images"] = [
+            reference for _name, _line, reference, _verified, _alias in matched if reference
+        ]
+        beat["reference_verified_real_person"] = any(
+            verified for _name, _line, _reference, verified, _alias in matched
+        )
         beat["visual_intent"] = cleaned_intent
         beat["flux_prompt"] = preserve_character_descriptor_lines(beat, cleaned)
     return beats
@@ -165,6 +216,7 @@ def run_visual_generation(
     content_id = content.id
     is_short_episode = bool(getattr(content, "is_short_episode", False))
     parent_content_id = getattr(content, "parent_content_id", None)
+    ensure_character_references(content, db)
 
     # Three content shapes reach this dispatch (output_mode shorts_only
     # roadmap, Finding C): a parent (is_short_episode=False); a child-of-a-
@@ -1644,6 +1696,12 @@ def _run_child_short_visuals(
             )
             continue
 
+        # Re-resolve names against the effective parent blueprint so newly
+        # written child prompts receive the same references as inherited ones.
+        beats = _inject_character_descriptors(
+            beats, resolve_effective_story_blueprint(content, db),
+        )
+
         # Same storyboard validation gate the parent path runs (§ "Parent visual
         # readiness" above), applied to the remapped child beats. Telemetry only
         # (Elimination Mandate D1.5): MAJOR findings are logged and the child
@@ -1881,6 +1939,21 @@ def _beat_extras(s: dict) -> dict:
         # _check_audio_duration_staleness().
         "source_audio_duration_ms": s.get("source_audio_duration_ms", 0),
         CANONICAL_CHARACTER_DESCRIPTOR_KEY: s.get(CANONICAL_CHARACTER_DESCRIPTOR_KEY, []),
+        "matched_character_names": s.get("matched_character_names", []),
+        "character_reference_images": s.get("character_reference_images", []),
+        "reference_verified_real_person": bool(s.get("reference_verified_real_person", False)),
+        "subject_count": s.get("subject_count"),
+        "subjects_must_differ": s.get("subjects_must_differ"),
+        "spatial_constraint": s.get("spatial_constraint"),
+        "physical_action": s.get("physical_action"),
+        "render_risk": s.get("render_risk"),
+        "selected_model": s.get("selected_model", ""),
+        "routing_reason": s.get("routing_reason", ""),
+        "image_complexity_tier": s.get("image_complexity_tier", ""),
+        "image_complexity_score": s.get("image_complexity_score", 0),
+        "image_complexity_facts": s.get("image_complexity_facts", {}),
+        "image_complexity_contributions": s.get("image_complexity_contributions", {}),
+        "identity_required": bool(s.get("identity_required", False)),
         # Audio-design v1 SFX-cue planner (roadmap Phase 5, §7.9/§13) — empty
         # defaults for every beat when the feature is off (default) or the
         # beat's motif has no v1 template; a real prompt/path/duration only

@@ -4,9 +4,8 @@
    existing local `cache/` media_url untouched — no fal.ai call, no
    tier-count increment (previously a cache-holding beat was mis-counted as
    a Schnell generation and structurally re-entered the generation path).
-2. Pro budget: `pro_used_so_far` sums every pro-family tier key, and the
-   per-content cap really stops the second qualifying beat from selecting
-   Pro even when it qualifies.
+2. Tier bindings are the sole model-selection controls; the global switch
+   still forces CHEAP routing when disabled.
 
 Only the paid fal.ai boundary (fal_client + httpx.get, living in the shared
 app.services.flux_client module since Agent 6 roadmap Phase A —
@@ -33,9 +32,12 @@ class _RecordingSyncClient:
     def __init__(self, key: str | None = None) -> None:
         self.key = key
 
-    def run(self, endpoint: str, arguments: dict, timeout: float) -> dict:
+    def submit(self, endpoint: str, arguments: dict, headers: dict):
         _RecordingSyncClient.calls.append({"endpoint": endpoint, "arguments": arguments})
-        return {"images": [{"url": "https://fake-cdn.example/image.jpg"}]}
+        return types.SimpleNamespace(
+            request_id="stub-request",
+            get=lambda: {"images": [{"url": "https://fake-cdn.example/image.jpg"}]},
+        )
 
 
 class _FakeHttpxResponse:
@@ -73,6 +75,10 @@ class _FluxHarness(unittest.TestCase):
         self._patches = [
             patch.object(flux_client, "fal_client", _STUB_FAL_CLIENT),
             patch.object(flux_client.httpx, "get", lambda *a, **k: _FakeHttpxResponse()),
+            patch.object(flux_generator.settings, "image_model_cheap", "flux_schnell"),
+            patch.object(flux_generator.settings, "image_model_default", "flux_dev"),
+            patch.object(flux_generator.settings, "image_model_high", ""),
+            patch.object(flux_generator.settings, "image_model_identity", ""),
         ]
         for p in self._patches:
             p.start()
@@ -133,40 +139,9 @@ class TestReuseRouteHonored(_FluxHarness):
         self.assertEqual(_RecordingSyncClient.calls[0]["endpoint"], "fal-ai/flux-1/schnell")
 
 
-class TestProBudgetAcrossQualifyingBeats(_FluxHarness):
-    def _routing_settings(self):
-        return (
-            patch.object(flux_generator.settings, "image_routing_enabled", True),
-            patch.object(flux_generator.settings, "image_routing_allow_pro", True),
-            patch.object(flux_generator.settings, "image_routing_allow_dev", True),
-            patch.object(flux_generator.settings, "image_routing_max_pro_per_content", 1),
-        )
-
-    def test_second_qualifying_beat_is_demoted_once_pro_budget_spent(self):
-        patches = self._routing_settings()
-        for p in patches:
-            p.start()
-        try:
-            tier_counts: dict[str, int] = {}
-            first = _beat(1, beat_intensity="high")   # qualifies (high intensity)
-            second = _beat(2, beat_intensity="high")  # qualifies too
-
-            flux_generator.generate_beat_image_with_routing(first, "content-1", tier_counts)
-            flux_generator.generate_beat_image_with_routing(second, "content-1", tier_counts)
-
-            endpoints = [c["endpoint"] for c in _RecordingSyncClient.calls]
-            self.assertEqual(endpoints[0], "fal-ai/flux-pro/v1.1")   # budget=1 → Pro
-            self.assertEqual(endpoints[1], "fal-ai/flux/dev")        # cap hit → Dev
-            self.assertEqual(tier_counts, {"pro_1_1": 1, "dev": 1})
-        finally:
-            for p in patches:
-                p.stop()
-
+class TestTierBindingControls(_FluxHarness):
     def test_non_qualifying_beat_stays_schnell_even_with_routing_enabled(self):
-        patches = self._routing_settings()
-        for p in patches:
-            p.start()
-        try:
+        with patch.object(flux_generator.settings, "image_routing_enabled", True):
             tier_counts: dict[str, int] = {}
             plain = _beat(3)  # medium intensity, object, no reveal keyword, order != 0
             flux_generator.generate_beat_image_with_routing(plain, "content-1", tier_counts)
@@ -174,9 +149,6 @@ class TestProBudgetAcrossQualifyingBeats(_FluxHarness):
                 _RecordingSyncClient.calls[0]["endpoint"], "fal-ai/flux-1/schnell"
             )
             self.assertEqual(tier_counts, {"schnell": 1})
-        finally:
-            for p in patches:
-                p.stop()
 
     def test_routing_disabled_everything_schnell(self):
         # Explicitly force the disabled state — the operator's local .env may

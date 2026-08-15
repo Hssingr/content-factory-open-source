@@ -19,9 +19,20 @@ LIVE_REVIEW_SNAPSHOT_FIELDS: tuple[str, ...] = (
     "flux_prompt", "effect", "color_grade", "transition_to_next", "motif",
     "beat_intensity", "suggested_duration_sec", "start_hint", "end_hint",
     "media_url", "media_type",
+    "subject_count", "subjects_must_differ", "spatial_constraint",
+    "physical_action", "render_risk",
+)
+
+# Populated only after image routing; the pre-generation storyboard snapshot
+# legitimately lacks these fields.
+ROUTING_REVIEW_METADATA_FIELDS: tuple[str, ...] = (
+    "selected_model", "routing_reason",
+    "image_complexity_tier", "image_complexity_score", "image_complexity_facts",
+    "image_complexity_contributions",
 )
 
 REVIEW_METADATA_FIELDS = (
     *LEGACY_REVIEW_METADATA_FIELDS,
     *LIVE_REVIEW_SNAPSHOT_FIELDS,
+    *ROUTING_REVIEW_METADATA_FIELDS,
 )

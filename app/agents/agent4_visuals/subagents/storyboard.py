@@ -335,12 +335,17 @@ _SHORT_REMAP_SYSTEM_PROMPT = (
     "place, composition, lighting; no mood-only words, no readable text, no raw narration "
     "copied as a sentence. When global visual direction / image style lines are present, "
     "write the prompt in that style (matching the parent prompts' look)\n"
+    "- For each assignment, describe image complexity as facts only: subject_count 0-5; "
+    "subjects_must_differ; spatial_constraint none/simple/precise; physical_action "
+    "none/simple/complex; and render_risk selected only from hands, face_in_focus, crowd, "
+    "reflection, counted_objects, unusual_pose, transparent_material. These describe the "
+    "chosen image, never narration importance or emotional stakes.\n"
     "- Return ONLY valid JSON. No markdown. No code fence. No extra keys.\n"
     # v2.2: TikTok short-native pacing pass — tiered phrase-length guidance
     # (0.8-1.5s hook, 1.5-2.5s afterward, 3s ceiling) replaces the flat
     # "3-5 seconds" instruction that read as long-form pacing for a format
     # meant to feel fast, energetic, and continuous.
-    "PROMPT_VERSION = \"2.2\""
+    "PROMPT_VERSION = \"2.3\""
 )
 
 _SHORT_REMAP_MAX_TOKENS = 4096
@@ -354,13 +359,18 @@ _SHORT_REMAP_SCHEMA: dict = {
             "minItems": 1,
             "items": {
                 "type": "object",
-                "required": ["narration_phrase", "long_beat_order", "beat_intensity", "match_score", "new_image_prompt"],
+                "required": ["narration_phrase", "long_beat_order", "beat_intensity", "match_score", "new_image_prompt", "subject_count", "subjects_must_differ", "spatial_constraint", "physical_action", "render_risk"],
                 "properties": {
                     "narration_phrase": {"type": "string"},
                     "long_beat_order":  {"type": "integer"},
                     "new_image_prompt": {"type": "string"},
                     "beat_intensity":   {"type": "string", "enum": ["high", "medium", "low"]},
                     "match_score":      {"type": "integer", "minimum": 0, "maximum": 100},
+                    "subject_count":    {"type": "integer", "minimum": 0, "maximum": 5},
+                    "subjects_must_differ": {"type": "boolean"},
+                    "spatial_constraint": {"type": "string", "enum": ["none", "simple", "precise"]},
+                    "physical_action":  {"type": "string", "enum": ["none", "simple", "complex"]},
+                    "render_risk":      {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": ["hands", "face_in_focus", "crowd", "reflection", "counted_objects", "unusual_pose", "transparent_material"]}},
                 },
                 "additionalProperties": False,
             },
@@ -416,6 +426,21 @@ _MAX_BEATS_PER_BATCH = 20
 # deterministic set overlap, no AI judgment, same style of threshold as
 # `_HOOK_PARAPHRASE_OVERLAP_THRESHOLD` in agent2_discovery/services/scripts.py.
 _TOPUP_DUPLICATE_HINT_OVERLAP = 0.65
+_TOPUP_RELAXED_DUPLICATE_HINT_OVERLAP = 0.90
+_TOPUP_DUPLICATE_VISUAL_OVERLAP = 0.55
+_VISUAL_DENSITY_TOLERANCE_MS = 100
+
+
+def _storyboard_density_counts(
+    duration_ms: int,
+    *,
+    target_hold_seconds: float,
+    hard_max_hold_ms: int,
+) -> tuple[int, int]:
+    """Return pacing target and non-negotiable minimum storyboard counts."""
+    target = max(1, round((duration_ms / 1000) / target_hold_seconds))
+    minimum = max(1, math.ceil(duration_ms / hard_max_hold_ms))
+    return target, minimum
 
 # Phase B1: one objective, bounded follow-up is allowed only when a storyboard
 # batch delivers less than 70% of its requested beats. This is a count gate,
@@ -525,10 +550,20 @@ def _beat_hint_tokens(beat: dict, language: str) -> set[str]:
     return set(_normalize_for_matching(text, language))
 
 
+def _beat_visual_tokens(beat: dict, language: str) -> set[str]:
+    """Tokens describing action/composition, deliberately excluding location."""
+    text = " ".join(str(beat.get(field) or "") for field in (
+        "visual_intent", "flux_prompt",
+    ))
+    return set(_normalize_for_matching(text, language))
+
+
 def _filter_duplicate_topup_beats(
     topup_beats: list[dict],
     delivered_beats: list[dict],
     language: str,
+    *,
+    hint_overlap: float = _TOPUP_DUPLICATE_HINT_OVERLAP,
 ) -> tuple[list[dict], int]:
     """Drop shortfall-topup beats that restate content the original delivery
     for this same segment already covered (content 069d8d06 diagnostic).
@@ -550,6 +585,9 @@ def _filter_duplicate_topup_beats(
     delivered_token_sets = [
         _beat_hint_tokens(beat, language) for beat in delivered_beats
     ]
+    delivered_visual_sets = [
+        _beat_visual_tokens(beat, language) for beat in delivered_beats
+    ]
     kept: list[dict] = []
     dropped = 0
     for beat in topup_beats:
@@ -557,9 +595,19 @@ def _filter_duplicate_topup_beats(
         if not tokens:
             kept.append(beat)
             continue
+        visual_tokens = _beat_visual_tokens(beat, language)
         is_duplicate = any(
-            existing and len(tokens & existing) / len(tokens) >= _TOPUP_DUPLICATE_HINT_OVERLAP
-            for existing in delivered_token_sets
+            existing_hint
+            and len(tokens & existing_hint) / len(tokens) >= hint_overlap
+            and (
+                not visual_tokens
+                or not existing_visual
+                or len(visual_tokens & existing_visual) / len(visual_tokens)
+                >= _TOPUP_DUPLICATE_VISUAL_OVERLAP
+            )
+            for existing_hint, existing_visual in zip(
+                delivered_token_sets, delivered_visual_sets,
+            )
         )
         if is_duplicate:
             dropped += 1
@@ -576,6 +624,14 @@ _TOPUP_CONTINUATION_FRAMING = (
     "Earlier beats already cover the preceding narration of this segment. "
     "Generate beats for this remaining passage only — do not re-describe "
     "anything before it."
+)
+
+_DENSITY_RECOVERY_FRAMING = (
+    "The existing storyboard is below its pacing target. Generate only NEW "
+    "beats: choose unused narrative moments, physical actions, camera "
+    "compositions, or newly communicated story information. The same person "
+    "or location is allowed when the action, composition, or narrative "
+    "information is different. Do not restate an existing beat."
 )
 
 # A word-count-derived topup target below this many words isn't worth a
@@ -1867,6 +1923,108 @@ def split_into_beats(
     beats = _merge_batches(raw_batches)
     beats = _collapse_duplicate_hint_runs(beats, language=language)
     beats = _blank_non_adjacent_duplicate_hints(beats, language=language)
+
+    # Short-form pacing recovery runs after every ordinary batch/top-up and
+    # cross-batch dedup decision, so those earlier stages cannot silently
+    # leave the final storyboard below its requested density. The second pass
+    # relaxes only the duplicate threshold; it still requires a distinct
+    # action/composition signal and never treats a shared person/location as
+    # duplication by itself.
+    if is_short_episode:
+        target_total, minimum_total = _storyboard_density_counts(
+            duration_ms,
+            target_hold_seconds=beat_seconds,
+            hard_max_hold_ms=_SHORT_VISUAL_MAX_HOLD_MS,
+        )
+        recovery_text = " ".join(text for _label, text in segments)
+        for recovery_round, overlap in enumerate((
+            _TOPUP_DUPLICATE_HINT_OVERLAP,
+            _TOPUP_RELAXED_DUPLICATE_HINT_OVERLAP,
+        ), start=1):
+            if len(beats) >= target_total:
+                break
+            needed = target_total - len(beats)
+            logger.warning(
+                "STORYBOARD_DENSITY_RECOVERY round=%d current=%d target=%d minimum=%d "
+                "requested=%d duplicate_hint_overlap=%.2f",
+                recovery_round, len(beats), target_total, minimum_total,
+                needed, overlap,
+            )
+            while needed > 0:
+                request_count = min(needed, _MAX_BEATS_PER_BATCH)
+                existing_moments = "; ".join(
+                    f"{beat.get('start_hint', '')} -> {beat.get('end_hint', '')}"
+                    for beat in beats[-30:]
+                )
+                framing = _DENSITY_RECOVERY_FRAMING
+                if existing_moments:
+                    framing += " Existing moments to avoid: " + existing_moments
+                try:
+                    recovery, recovery_usage, recovery_diag = generate_storyboard_batch(
+                        segment_label="[DENSITY RECOVERY]",
+                        segment_text=recovery_text,
+                        segment_index=len(segments),
+                        segment_count=len(segments),
+                        channel=channel,
+                        script_format=script_format,
+                        previous_segment_summary=previous_summary,
+                        target_beat_count=request_count,
+                        visual_style=visual_style,
+                        image_style=image_style,
+                        continuity_line=continuity_line,
+                        continuation_framing=framing,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "STORYBOARD_DENSITY_RECOVERY_FAILED round=%d requested=%d error=%s",
+                        recovery_round, request_count, exc,
+                    )
+                    break
+                total_output_tokens += recovery_usage.get("output_tokens", 0)
+                total_input_tokens += recovery_diag.get("input_tokens", 0)
+                total_generation_time_ms += recovery_diag.get("elapsed_ms", 0)
+                total_claude_calls += recovery_diag.get("attempt_count", 1)
+                candidates = _normalize_beat_order(recovery.get("beats") or [])
+                delivered_count = len(candidates)
+                candidates, rejected = _filter_duplicate_topup_beats(
+                    candidates, beats, language, hint_overlap=overlap,
+                )
+                candidates = candidates[:needed]
+                if not candidates:
+                    logger.warning(
+                        "STORYBOARD_DENSITY_RECOVERY_REJECTED round=%d delivered=%d "
+                        "duplicates=%d kept=0",
+                        recovery_round, delivered_count, rejected,
+                    )
+                    break
+                offset = len(beats)
+                beats.extend(
+                    {**beat, "beat_order": offset + index}
+                    for index, beat in enumerate(candidates)
+                )
+                needed = target_total - len(beats)
+                logger.info(
+                    "STORYBOARD_DENSITY_RECOVERY_ADDED round=%d delivered=%d "
+                    "duplicates=%d kept=%d final=%d target=%d",
+                    recovery_round, delivered_count, rejected, len(candidates),
+                    len(beats), target_total,
+                )
+                if delivered_count < request_count:
+                    break
+
+        if len(beats) < minimum_total:
+            logger.error(
+                "STORYBOARD_MINIMUM_DENSITY_UNRECOVERED beats=%d target=%d minimum=%d "
+                "duration_ms=%d hard_max_hold_ms=%d",
+                len(beats), target_total, minimum_total, duration_ms,
+                _SHORT_VISUAL_MAX_HOLD_MS,
+            )
+            return None
+        if len(beats) < target_total:
+            logger.warning(
+                "STORYBOARD_TARGET_DENSITY_PARTIAL beats=%d target=%d minimum=%d",
+                len(beats), target_total, minimum_total,
+            )
 
     _actual_beats = len(beats)
     _estimate_error_pct = abs(_actual_beats - estimated_beats) / max(estimated_beats, 1) * 100
@@ -3448,13 +3606,22 @@ def _passes_micro_merge_invariants(
 
     if max_hold_ms is not None:
         capacity_ms = stats.after * int(max_hold_ms)
-        if capacity_ms < int(duration_ms):
+        deficit_ms = int(duration_ms) - capacity_ms
+        if deficit_ms > _VISUAL_DENSITY_TOLERANCE_MS:
             logger.error(
                 "VISUAL_DENSITY_INVARIANT_FAILED language=%s beats=%d max_hold_ms=%d "
-                "capacity_ms=%d duration_ms=%d reason=beats_times_max_hold_lt_duration",
+                "capacity_ms=%d duration_ms=%d deficit_ms=%d tolerance_ms=%d "
+                "reason=beats_times_max_hold_plus_tolerance_lt_duration",
                 language, stats.after, int(max_hold_ms), capacity_ms, int(duration_ms),
+                deficit_ms, _VISUAL_DENSITY_TOLERANCE_MS,
             )
             return False
+        if deficit_ms > 0:
+            logger.warning(
+                "VISUAL_DENSITY_TOLERANCE_APPLIED language=%s beats=%d deficit_ms=%d "
+                "tolerance_ms=%d",
+                language, stats.after, deficit_ms, _VISUAL_DENSITY_TOLERANCE_MS,
+            )
 
     return True
 
@@ -3591,6 +3758,11 @@ def _build_beat_section(beat: dict, index: int, start_ms: int, end_ms: int, scri
         "motif":                _safe_enum(beat.get("motif"), _VALID_MOTIFS, _DEFAULT_MOTIF),
         "beat_intensity":       intensity,
         "suggested_duration_sec": suggested_sec,
+        "subject_count": beat.get("subject_count"),
+        "subjects_must_differ": beat.get("subjects_must_differ"),
+        "spatial_constraint": beat.get("spatial_constraint"),
+        "physical_action": beat.get("physical_action"),
+        "render_risk": beat.get("render_risk"),
         "media_strategy":       raw_strategy,
         "text_card_style":      _DEFAULT_TEXT_CARD_STYLE,
         "media_url":            beat.get("media_url", ""),
@@ -4317,7 +4489,8 @@ def remap_beats_for_short(
         # set here — every child image is generated fresh at portrait size by
         # generate_pending_beat_images(), after validate_storyboard() runs.
         parent_prompt = (parent_row.flux_prompt if parent_row is not None else "") or ""
-        if match_score >= _MATCH_SCORE_THRESHOLD and parent_prompt:
+        inherited_parent_prompt = match_score >= _MATCH_SCORE_THRESHOLD and bool(parent_prompt)
+        if inherited_parent_prompt:
             flux_prompt = parent_prompt
             inherited_count += 1
         else:
@@ -4370,6 +4543,14 @@ def remap_beats_for_short(
             "media_url":              "",
             "media_type":             "image",
             "parent_reuse_match_score": match_score,
+            "matched_character_names": extras.get("matched_character_names", []) if inherited_parent_prompt else [],
+            "character_reference_images": extras.get("character_reference_images", []) if inherited_parent_prompt else [],
+            "subject_count": assignment.get("subject_count"),
+            "subjects_must_differ": assignment.get("subjects_must_differ"),
+            "spatial_constraint": assignment.get("spatial_constraint"),
+            "physical_action": assignment.get("physical_action"),
+            "render_risk": assignment.get("render_risk"),
+            CANONICAL_CHARACTER_DESCRIPTOR_KEY: extras.get(CANONICAL_CHARACTER_DESCRIPTOR_KEY, []) if inherited_parent_prompt else [],
             "start_hint":             start_hint,
             "end_hint":               end_hint,
         }

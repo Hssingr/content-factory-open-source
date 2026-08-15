@@ -51,6 +51,7 @@ from app.config import settings
 from app.services.local_run_paths import ensure_run_dirs
 from app.services.video_sections import load_video_sections
 from app.services.story_entities import extract_recurring_proper_nouns
+from app.services.story_blueprint_resolution import resolve_effective_story_blueprint
 from app.models import (
     AudioFile, Channel, ChannelConfig, Content, Script, VideoRender,
 )
@@ -94,13 +95,7 @@ def _resolve_proper_nouns_for_content(content: Content, db: Session) -> list[str
     ``protagonist_gender`` field. Returns ``[]`` (never raises) when no
     blueprint is reachable.
     """
-    blueprint = content.story_blueprint
-    is_short_episode = bool(getattr(content, "is_short_episode", False))
-    parent_content_id = getattr(content, "parent_content_id", None)
-    if is_short_episode and not blueprint and parent_content_id:
-        parent_content = db.get(Content, parent_content_id)
-        blueprint = parent_content.story_blueprint if parent_content else None
-    return extract_recurring_proper_nouns(blueprint)
+    return extract_recurring_proper_nouns(resolve_effective_story_blueprint(content, db))
 
 
 def run_video_generation(content_id: uuid.UUID, db: Session) -> bool:

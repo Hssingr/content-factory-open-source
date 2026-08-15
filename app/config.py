@@ -1,4 +1,7 @@
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.services.image_model_registry import MODEL_CAPABILITIES, resolve_model_alias
 
 
 class Settings(BaseSettings):
@@ -27,6 +30,7 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = "" # random string for X-Telegram-Bot-Api-Secret-Token verification
 
     fal_key: str = ""
+    google_knowledge_graph_api_key: str = ""
 
     fernet_key: str = ""
     secret_key: str = "change-me-in-production"
@@ -123,16 +127,9 @@ class Settings(BaseSettings):
     # TikTok/Reels pacing. Parent long-form pacing (4.0s/beat, `youtube_long`)
     # is untouched.
     #
-    # Originally shipped at 1.8 (roughly double density); pulled back to 2.2
-    # the same day after a real live run's first storyboard call requested 58
-    # beats for a ~104.5s Short, needing 3 Claude sub-batches (each capped at
-    # _MAX_BEATS_PER_BATCH=20) — two of the three independently undershot
-    # their own sub-target by 39-58%, and the resulting under-delivery fed
-    # directly into a VISUAL_DENSITY_INVARIANT_FAILED (see
-    # short_visual_max_hold_ms above for the full chain). 2.2s/beat needs
-    # ~48 beats for the same video (still ~35% denser than the 3.0s
-    # default), fitting more comfortably across fewer/smaller sub-batches.
-    short_visual_beat_seconds_target: float = 2.2
+    # 2.5 seconds is the pacing target. The separate 4.0-second maximum hold
+    # is only a hard safety ceiling and must never be used as the target.
+    short_visual_beat_seconds_target: float = 2.5
 
     # Minimum real-time span (ms) a beat inside a proportional-fallback
     # cluster may hold before `_drop_surplus_fallback_beats()` thins it —
@@ -273,17 +270,43 @@ class Settings(BaseSettings):
     # test against the live API (CLAUDE.md §19.1). Set to 1.0 to disable.
     short_tts_speed_multiplier: float = 1.10
 
-    # Agent 4 image model routing (Phase 14.6 foundation; Tier 5 R16 enabled by
-    # operator decision). Qualifying cover/high-intensity/person/reveal beats
-    # use Flux Dev; ordinary beats remain on Schnell. Environment variables can
-    # still disable either switch for a cost-constrained deployment.
+    # Agent 4 image routing. The master switch remains the incident-response
+    # kill switch; model choice is controlled by the four tier bindings below.
     image_routing_enabled: bool = True
-    image_routing_allow_dev: bool = True
-    image_routing_allow_pro: bool = False
-    # Hard cap on Pro-family images per content item. Default 0 means Pro is
-    # never selected even if image_routing_allow_pro is true, until an
-    # operator explicitly raises this.
-    image_routing_max_pro_per_content: int = 0
+    image_model_cheap: str = "flux_2_flash"
+    image_model_default: str = "gpt_image_2_medium"
+    image_model_high: str = "seedream_5_pro"
+    image_model_identity: str = "seedream_5_pro_edit"
+    image_model_identity_fallback: str = "nano_banana_2_edit"
+    image_routing_default_threshold: int = 2
+    image_routing_high_threshold: int = 4
+    image_routing_cover_frame_floor: str = "default"
+
+    @model_validator(mode="after")
+    def validate_image_model_bindings(self):
+        if not 0 <= self.image_routing_default_threshold < self.image_routing_high_threshold:
+            raise ValueError(
+                "IMAGE_ROUTING thresholds must satisfy 0 <= DEFAULT < HIGH"
+            )
+        self.image_routing_cover_frame_floor = self.image_routing_cover_frame_floor.strip().lower()
+        if self.image_routing_cover_frame_floor not in {"cheap", "default", "high"}:
+            raise ValueError(
+                "IMAGE_ROUTING_COVER_FRAME_FLOOR must be cheap, default, or high"
+            )
+        for field in (
+            "image_model_cheap", "image_model_default", "image_model_high",
+            "image_model_identity", "image_model_identity_fallback",
+        ):
+            value = getattr(self, field).strip()
+            setattr(self, field, value)
+            if not value:
+                if field in ("image_model_cheap", "image_model_default"):
+                    raise ValueError(f"{field.upper()} must be bound")
+                continue
+            model_key = resolve_model_alias(value)
+            if field in ("image_model_identity", "image_model_identity_fallback") and not MODEL_CAPABILITIES[model_key]["supports_reference"]:
+                raise ValueError(f"{field.upper()}={value!r} does not support reference images")
+        return self
 
     # Agent 6 roadmap (code_report/agent6_metadata_roadmap.md), Check 6 /
     # Phase E: metadata sits in METADATA_PENDING_APPROVAL, reviewable/editable

@@ -1066,9 +1066,8 @@ across-beats detection, neighbor-fill fallback, composition-slot rotation)
 and do not apply to a single standalone thumbnail with no sequence to be
 consistent within. Agent 6 calls `flux_client.generate_beat_image()`
 directly with an explicit, fixed `model_key` (its own `_resolve_model_key()`
-resolving `"dev"`/`"schnell"` from the same
-`IMAGE_ROUTING_ENABLED`/`IMAGE_ROUTING_ALLOW_DEV` kill switches §11.5's beat
-router already respects) rather than the beat-oriented routing heuristic,
+uses the shared HIGH → DEFAULT → CHEAP bindings and honors
+`IMAGE_ROUTING_ENABLED`) rather than the beat-oriented routing heuristic,
 which reads beat fields (`beat_intensity`, `visual_category`, `script_text`)
 a standalone thumbnail has no equivalent for.
 
@@ -5571,6 +5570,9 @@ Agent 4 owns:
 - Parent `__visual__` `VideoSection` rows.
 - Flux prompt generation.
 - Flux image/media generation.
+- Environment-bound CHEAP/DEFAULT/HIGH/IDENTITY model routing.
+- Canonical recurring-character references, including authoritative
+  real-person grounding and parent/Short reuse.
 - Media cache/reuse.
 - Standalone child-short visual remapping.
 - Visual quality diagnostics.
@@ -5604,7 +5606,8 @@ flowchart TD
     C2 --> D[split_into_beats]
     D --> E[generate_storyboard_batch]
     E --> F[map beats to Whisper timestamps]
-    F --> G[generate_all_beat_images]
+    F --> F2[ensure canonical character references]
+    F2 --> G[generate_all_beat_images]
     G --> H[save __visual__ VideoSection rows]
     H --> I[Parent PARENT_VISUALS_DONE]
 ```
@@ -5619,7 +5622,8 @@ flowchart TD
     C2 --> D[check parent __visual__ rows]
     D -->|missing| E[defer back to Child AUDIO_DONE]
     D -->|exists| F[remap_beats_for_short]
-    F --> G[reuse parent images or generate new]
+    F --> F2[resolve shared parent character references]
+    F2 --> G[reuse parent images or generate new]
     G --> H[map to child Whisper timestamps]
     H --> H2[apply Short visual hold cap]
     H2 --> I[save child VideoSection rows]
@@ -8012,6 +8016,60 @@ Rules:
 
 ### 11.5 Image Model Routing (Phase 14.6)
 
+Current architecture (model routing and character consistency Phases 1–3):
+
+- `image_router.py` remains the only router. It selects the first bound tier
+  in the order IDENTITY (matched canonical reference), HIGH (cover or
+  thumbnail candidate), DEFAULT (existing higher-tier heuristic), then CHEAP.
+  `IMAGE_ROUTING_ENABLED` remains the global kill switch; empty HIGH/IDENTITY
+  bindings fall through.
+- Tier bindings live in configuration (`IMAGE_MODEL_CHEAP`,
+  `IMAGE_MODEL_DEFAULT`, `IMAGE_MODEL_HIGH`, `IMAGE_MODEL_IDENTITY`, and the
+  moderation-only `IMAGE_MODEL_IDENTITY_FALLBACK`), while
+  endpoint, payload, reference support, and cost capabilities live in the
+  code registry. Startup validation rejects unknown aliases and an IDENTITY
+  model without reference-image support.
+- The registry supports Flux, Seedream, and GPT Image adapters. Each provider
+  receives only its supported payload fields. Cache material always includes
+  the effective model where cross-model reuse could occur.
+- Complexity routing is fact-based. Claude emits `subject_count`,
+  `subjects_must_differ`, `spatial_constraint`, `physical_action`, and
+  `render_risk`; Python assigns fixed point weights and applies configurable
+  DEFAULT/HIGH thresholds. It never scans narration, visual intent, or image
+  prompts for routing keywords, and person-category alone has no complexity
+  effect. Missing or malformed model facts contribute zero and warn once per
+  content/field. Cover and the currently-inert `thumbnail_candidate` use the
+  configurable `IMAGE_ROUTING_COVER_FRAME_FLOOR` after scoring.
+  Current thresholds are DEFAULT=2 and HIGH=4; `counted_objects` does not add
+  another risk point when `subject_count>=2`, preventing double payment for
+  one composition burden. Character matching accepts an unambiguous surname,
+  and `hook_character_name` links an anonymously worded opening hook to its
+  canonical reference so IDENTITY still wins over the cover floor.
+- `character_refs.ensure_character_references()` creates and persists one
+  neutral canonical image per recurring blueprint character before ordinary
+  beat generation. `story_blueprint_resolution.py` makes children use their
+  parent's blueprint and the same canonical files. Matching character beats
+  enter the existing IDENTITY route and reference-capable payload.
+- Known real people use Google Knowledge Graph first (when
+  `GOOGLE_KNOWLEDGE_GRAPH_API_KEY` is configured), then exact Wikidata human
+  (`P31=Q5`) resolution plus Wikimedia Commons (`P18`). Ambiguous or unusable
+  results fall back to a neutral generated image. Provenance distinguishes
+  `google_knowledge_graph`, `wikimedia_commons`,
+  `generated_real_person_fallback`, and `generated_character`; verified
+  source entity/page/license metadata is stored in the existing blueprint
+  JSONB. Legacy Phase 2 references are checked once and may be replaced with
+  a verified image; recorded provenance makes later runs idempotent.
+- A verified real-person IDENTITY request that Seedream Pro Edit rejects with
+  its specific content-policy response is retried exactly once through the
+  configured reference-capable identity fallback (Nano Banana 2 Edit by
+  default), with the same authoritative reference and original prompt. Other
+  failures do not switch providers, fictional/generated references do not use
+  this exception, and a second moderation rejection stops retrying. Generic
+  environment safe prompts are never used for reference-backed requests.
+- This architecture adds no router, pipeline stage/status, database table, or
+  migration. The same local reference path and IDENTITY flow serve parents
+  and Shorts.
+
 File:
 
 ```text
@@ -8055,17 +8113,9 @@ Operator-enabled Dev-routing contract:
   `select_route()` (and the `purpose` parameter itself) is deleted — text
   cards are removed product-wide (§11.6) and no live caller ever passed a
   non-default purpose (post-roadmap deep audit).
-- **Ordinary generated beats route to Schnell** unless
-  `settings.image_routing_enabled` is `True` **and** the relevant tier flag
-  (`image_routing_allow_dev` / `image_routing_allow_pro`) is `True` **and**
-  the first-pass eligibility heuristic (`_heuristic_qualifies_for_higher_tier()`
-  — cover frame, `beat_intensity="high"`, `visual_category="person"`, a
-  reveal/climax keyword in `script_text`, or a future `thumbnail_candidate`
-  flag) says the beat qualifies.
-- **Pro-family usage is hard-capped per content** by
-  `settings.image_routing_max_pro_per_content`, default `0` — Pro is never
-  selected at all until an operator explicitly raises this above zero, even
-  if `image_routing_allow_pro` is `True`.
+- **Ordinary generated beats use the configured tier ladder.** Complexity and
+  identity determine the requested tier; empty tiers fall through to the next
+  bound tier. There are no separate Dev/Pro enable flags or Pro budget flag.
 - **Stock is reserved, never selected** — no stock provider exists yet;
   `_build_beat_section()` already overrides any stock `media_strategy` to
   `flux_generated` before beats reach the router (defensive branch only).
@@ -8080,10 +8130,11 @@ Operator-enabled Dev-routing contract:
 Config flags (`app/config.py`; Tier 5 R16 defaults):
 
 ```text
-image_routing_enabled              default True
-image_routing_allow_dev            default True
-image_routing_allow_pro            default False
-image_routing_max_pro_per_content  default 0
+image_routing_enabled  default True
+image_model_cheap      default flux_2_flash
+image_model_default    default gpt_image_2_medium
+image_model_high       default seedream_5_pro
+image_model_identity   default seedream_5_pro_edit
 ```
 
 Provider adapter (`flux_generator.py`):
@@ -8165,16 +8216,12 @@ Rules:
   and `flux_generator.py`'s single `_call_fal()` call site.
 - Do not change `MODEL_CAPABILITIES["schnell"]["endpoint"]` without an
   operator-run live canary outside Claude Code/Codex first (CLAUDE.md §19.1).
-- Dev routing is operator-enabled by default. Do not enable Pro by default or raise
-  `image_routing_max_pro_per_content` above `0` without an explicit
-  operator decision.
-- The current deployment intentionally overrides both Dev routing switches to
-  false. Keep Flux Dev off until the operator changes that decision; code
-  defaults do not override environment configuration.
-- Reference-image identity locking remains design-only. The repository has no
-  verified reference-capable provider endpoint/payload contract yet. Do not
-  invent one: endpoint selection, retention/cost policy, and a live operator
-  canary are prerequisites before implementation.
+- Model-tier defaults and deployment overrides are controlled only by the four
+  `IMAGE_MODEL_*` bindings.
+- Character identity locking is implemented through canonical local reference
+  files and the configured reference-capable IDENTITY model. New providers
+  must still declare reference support and implement their payload contract
+  in the existing registry/client integration point.
 
 ### 11.6 AI Text Rendering Ban + Subtitles-Only Rendering (supersedes Phases 14.4/14.7/14.10b)
 
@@ -9475,10 +9522,9 @@ app/agents/agent6_metadata/services/thumbnail.py
 
 Stages 1-3 of the thumbnail pipeline: Flux generation at 1280x720 via the
 shared `app.services.flux_client.generate_beat_image()` (§7.8), with
-`model_key` resolved by `_resolve_model_key()` — `"dev"` when
-`settings.image_routing_enabled and settings.image_routing_allow_dev`, else
-`"schnell"` (reuses Agent 4's existing kill switches; no third,
-thumbnail-specific env var). Deterministic validation (file exists, PIL
+`model_key` resolved by `_resolve_model_key()` through the shared HIGH →
+DEFAULT → CHEAP bindings; disabling `IMAGE_ROUTING_ENABLED` forces CHEAP
+(no thumbnail-specific routing flag). Deterministic validation (file exists, PIL
 decodable, dimensions exactly 1280x720 — hard equality, no tolerance band)
 with exactly one retry on a fresh cache key; a second failure is non-fatal —
 logged, `thumbnail_file_path` stays `NULL`, metadata generation proceeds

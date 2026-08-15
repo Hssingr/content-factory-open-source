@@ -44,9 +44,12 @@ class _RecordingSyncClient:
     def __init__(self, key: str | None = None) -> None:
         self.key = key
 
-    def run(self, endpoint: str, arguments: dict, timeout: float) -> dict:
+    def submit(self, endpoint: str, arguments: dict, headers: dict):
         _RecordingSyncClient.calls.append({"endpoint": endpoint, "arguments": arguments})
-        return {"images": [{"url": "https://fake-cdn.example/image.jpg"}]}
+        return types.SimpleNamespace(
+            request_id="stub-request",
+            get=lambda: {"images": [{"url": "https://fake-cdn.example/image.jpg"}]},
+        )
 
 
 class _FakeHttpxResponse:
@@ -295,7 +298,7 @@ class TestGeneratePendingBeatImagesPortraitChain(unittest.TestCase):
         (that would reintroduce a landscape image into a vertical Short)."""
         failing_client = types.SimpleNamespace(
             SyncClient=lambda key=None: types.SimpleNamespace(
-                run=lambda *a, **k: (_ for _ in ()).throw(Exception("stubbed hard failure"))
+                submit=lambda *a, **k: (_ for _ in ()).throw(Exception("stubbed hard failure"))
             ),
             FalClientError=Exception,
         )

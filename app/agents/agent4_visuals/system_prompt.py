@@ -11,7 +11,10 @@ from app.services.claude_client import (
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "6.1"  # v6.1: renamed the "caricature" image_style vocabulary entry to
+PROMPT_VERSION = "6.2"  # v6.2: image complexity is emitted as observable image facts
+                        #        (subjects/spatial/action/render risks); Python scores them.
+                        #        Narrative stakes and prose keywords never select a model tier.
+                        # v6.1: renamed the "caricature" image_style vocabulary entry to
                         #        "premium_realistic_3d_cartoon" (operator request) — the
                         #        "Recognized values" list now describes a high-end
                         #        Pixar/DreamWorks-style 3D-rendered look (realistic lighting/
@@ -274,7 +277,9 @@ PROMPT_VERSION = "6.1"  # v6.1: renamed the "caricature" image_style vocabulary 
 # and maps the merged beats onto Whisper timestamps. Flux Schnell then generates
 # one image per beat from the flux_prompt Claude wrote.
 
-STORYBOARD_SCHEMA_VERSION = "7.2"  # v7.2: roadmap Phase A2 — removed "dip_to_black" from the
+STORYBOARD_SCHEMA_VERSION = "7.3"  # v7.3: replaced the prose-derived complexity tier with
+                                   #        the five-field observable image-fact vector.
+                                   # v7.2: roadmap Phase A2 — removed "dip_to_black" from the
                                    #        transition_to_next enum (legacy persisted values
                                    #        normalize to "cut" via _safe_enum in storyboard.py).
                                    # v7.1: fresh full-system audit §2.2/§4 — removed
@@ -794,6 +799,28 @@ Bad examples (forbidden):
 10. motif — dominant visual motif this beat shows:
       doorway | corridor | face | hands | object | clock | phone | photo | exterior |
       text | screen | reflection | document | room | other
+11. Image-complexity facts — describe THE IMAGE only, never narration wording,
+    emotional intensity, importance, revelation, or story stakes:
+    - subject_count: integer 0–5. Count distinct entities that must each render
+      correctly. Example: an empty corridor is 0; a detective and suspect are 2.
+    - subjects_must_differ: true only when two or more subjects must be visibly
+      distinguishable. Example: two uniformed guards with different faces is true.
+    - spatial_constraint: none | simple | precise. Use none for ordinary placement
+      such as a phone in a hand, a cup on a table, a person at a desk, or a sign
+      against a wall. Use simple only when one relative position must communicate
+      the beat (example: a guard visibly behind a locked door). Use precise when
+      multiple positions/sides/reflections must be correct (example: two twins in
+      different mirrors with only one holding an object).
+    - physical_action: none | simple | complex. Example: a woman standing is none;
+      opening a door is simple; two people wrestling while one reaches away is complex.
+    - render_risk: zero or more of hands | face_in_focus | crowd | reflection |
+      counted_objects | unusual_pose | transparent_material. Example: a close-up hand
+      holding a transparent glass has hands and transparent_material. Include only
+      risks visibly required by this composition, not risks suggested by narration.
+      Do not mark reflection merely because glass, a screen, or a glossy surface is
+      present; the reflection itself must carry information. Do not mark
+      transparent_material for ordinary windows or opaque porcelain. Use
+      counted_objects only when the exact count must be visually readable.
 
 == Hard rules ==
 - Never invent names, dates, places, facts, people, URLs, or statistics.
@@ -886,12 +913,18 @@ _BEAT_SCHEMA: dict = {
         "motif":                   {"type": "string", "enum": ["doorway", "corridor", "face", "hands", "object", "clock", "phone", "photo", "exterior", "text", "screen", "reflection", "document", "room", "other"]},
         "beat_intensity":          {"type": "string", "enum": ["high", "medium", "low"], "description": "Narrative intensity at this moment: high=reveal/shock (1–2.5s), medium=progression (2.5–4s), low=establishing/pause (3–6s)."},
         "suggested_duration_sec":  {"type": "number", "description": "Suggested display duration in seconds. Must fall within the intensity tier range."},
+        "subject_count":           {"type": "integer", "minimum": 0, "maximum": 5, "description": "Distinct entities that must each render correctly; image fact only."},
+        "subjects_must_differ":    {"type": "boolean", "description": "Whether two or more subjects must look visibly different."},
+        "spatial_constraint":      {"type": "string", "enum": ["none", "simple", "precise"]},
+        "physical_action":         {"type": "string", "enum": ["none", "simple", "complex"]},
+        "render_risk":             {"type": "array", "uniqueItems": True, "items": {"type": "string", "enum": ["hands", "face_in_focus", "crowd", "reflection", "counted_objects", "unusual_pose", "transparent_material"]}},
     },
     "required": [
         "beat_order", "start_hint", "end_hint", "visual_intent",
         "visual_type", "visual_category", "environment", "flux_prompt",
         "effect", "color_grade", "transition_to_next", "motif",
-        "beat_intensity", "suggested_duration_sec",
+        "beat_intensity", "suggested_duration_sec", "subject_count",
+        "subjects_must_differ", "spatial_constraint", "physical_action", "render_risk",
     ],
     "additionalProperties": False,
 }

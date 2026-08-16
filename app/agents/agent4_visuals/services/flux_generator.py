@@ -1075,17 +1075,28 @@ def generate_all_beat_images(
             beat, content_id, tier_counts, width=width, height=height,
         )
         if not path:
-            # Safe-prompt retry with a fresh cache key: an empty flux_prompt
-            # makes every cascade tier resolve to the environment-safe prompt,
-            # and the unique cache_key_extra forces a new fal call instead of
-            # re-reading a possibly-corrupt cached artifact.
+            # Fix batch item 3 (code_report/prompt_mutation_pipeline_audit.md
+            # Tier 3a): retry the beat's own ORIGINAL prompt with a fresh
+            # cache key, not an empty string. Passing "" collapsed every
+            # cascade tier (full/shortened/safe) onto the identical
+            # env_safe_prompts[environment] text — generate_beat_image()'s
+            # own dedup (`seen_prompts`) then skipped the 2nd/3rd tiers as
+            # duplicates, so this always produced the same generic,
+            # story-blind image the routed call's OWN safe tier had likely
+            # already tried and failed at. The routed call above already
+            # exhausted its 3-tier cascade under a DIFFERENT cache key; a
+            # fresh cache key alone (not a different prompt) is enough to
+            # rule out a corrupted cached artifact, so retrying the real
+            # prompt gives this beat a genuine, story-relevant image on a
+            # second attempt instead of jumping straight to the generic
+            # fallback — neighbor-fill remains the exit if this also fails.
             logger.warning(
-                "BEAT_IMAGE_HARD_RETRY content=%s beat=%s — retrying with "
-                "environment-safe prompt and fresh cache key",
+                "BEAT_IMAGE_HARD_RETRY content=%s beat=%s — retrying original "
+                "prompt with fresh cache key",
                 content_id, idx,
             )
             path = generate_beat_image(
-                "", idx, content_id,
+                beat.get("flux_prompt", "") or "", idx, content_id,
                 environment=beat.get("environment", "other"),
                 cache_key_extra=f"hard_retry:{idx}",
                 model_key=_generation_model_key_for_healing(beat),

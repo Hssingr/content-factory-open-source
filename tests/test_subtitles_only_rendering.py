@@ -303,6 +303,33 @@ class TestNeighborReuseFallback(unittest.TestCase):
         self.assertTrue(any("BEAT_IMAGE_NEIGHBOR_REUSED" in m for m in logs.output))
         self.assertFalse(any("__text_card__" in (b.get("media_url") or "") for b in out))
 
+    def test_hard_retry_uses_the_beats_own_prompt_not_an_empty_string(self):
+        # Fix batch item 3 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 3a): the hard retry used to pass "" as the prompt, which
+        # collapsed generate_beat_image()'s own 3-tier cascade onto the
+        # identical generic ENV_SAFE_PROMPTS text (its "full"/"shortened"
+        # tiers both fall back to the safe prompt when flux_prompt is
+        # falsy). It now retries the beat's real, story-specific prompt
+        # with the same fresh cache key — giving generate_beat_image() its
+        # full cascade (full -> shortened -> safe) again, instead of
+        # skipping straight to the generic fallback.
+        beats = [_beat(0, flux_prompt="a specific story-grounded scene, cinematic")]
+
+        def fake_routing(beat, content_id, tier_counts, **kwargs):
+            return None  # routed generation always hard-fails
+
+        with patch.object(flux_generator, "generate_beat_image_with_routing", side_effect=fake_routing), \
+             patch.object(flux_generator, "generate_beat_image", return_value=None) as hard_retry, \
+             patch.object(flux_generator, "fill_failed_beats_from_neighbors"), \
+             patch.object(flux_generator.time, "sleep"):
+            flux_generator.generate_all_beat_images(beats, "cid")
+
+        hard_retry.assert_called_once()
+        self.assertEqual(
+            hard_retry.call_args.args[0], "a specific story-grounded scene, cinematic",
+        )
+        self.assertEqual(hard_retry.call_args.kwargs.get("cache_key_extra"), "hard_retry:0")
+
     def test_no_images_anywhere_fills_nothing(self):
         beats = [_beat(0), _beat(1)]
         filled = fill_failed_beats_from_neighbors(beats, "cid")

@@ -1138,9 +1138,42 @@ _COMPOSITION_FRAMING_TERMS: frozenset[str] = frozenset(
     term.casefold() for term in (*_COMPOSITION_DISTANCES, *_COMPOSITION_ANGLES)
 )
 
+# Fix batch item 2 (code_report/prompt_mutation_pipeline_audit.md Tier 2a):
+# a corpus audit found 56 real beats where Claude's own prose named a wide/
+# aerial/establishing shot in language OUTSIDE the 10 canonical
+# _COMPOSITION_DISTANCES/_COMPOSITION_ANGLES phrases above — "wide
+# establishing shot", "aerial view", "panoramic", "overhead view",
+# "wide-angle", "sweeping shot" — which then survived
+# _strip_existing_framing_clause()'s exact-match-only comparison and sat
+# alongside an appended canonical clause stating a conflicting distance
+# (e.g. "...wide establishing shot... close-up framing."). This is a
+# genuinely live gap (unlike the literal double-canonical-clause stacking
+# also found in the same audit, which was traced to historical data
+# predating _strip_existing_framing_clause()'s introduction, not a
+# currently-reproducible defect — see the audit report Tier 2a for the
+# git-history proof).
+#
+# Deliberately does NOT include bare "from above"/"from a distance": the
+# same corpus review showed these phrases describe LIGHT SOURCE direction
+# ("dim candlelight...from above", "faint lantern light from above deck
+# hatch") far more often than camera position in this pipeline's real
+# prompts — including them risked a new false-positive class (flagging
+# lighting language as a framing conflict). Only "(seen|shot) from a
+# distance" is included, since that phrasing explicitly ties "distance" to
+# a camera/shot noun rather than a light source.
+_NONCANONICAL_DISTANCE_RE = re.compile(
+    r"\b(?:wide establishing shot|establishing shot|aerial view|aerial shot|"
+    r"bird'?s-?eye view|panoramic(?:\s+(?:view|shot))?|overhead view|"
+    r"wide[- ]angle(?:\s+shot)?|sweeping (?:view|shot)|"
+    r"(?:seen|shot) from a distance)\b",
+    re.IGNORECASE,
+)
+
 
 def _strip_existing_framing_clause(prompt: str) -> str:
-    """Remove any existing composition distance/angle clause from ``prompt``.
+    """Remove any existing composition distance/angle clause from ``prompt``
+    — both the 10 canonical phrases and any non-canonical wide/establishing/
+    aerial framing language (``_NONCANONICAL_DISTANCE_RE``).
 
     Shared by every append-only composition-variation repair
     (`repair_duplicate_flux_prompts()` below, and
@@ -1151,12 +1184,19 @@ def _strip_existing_framing_clause(prompt: str) -> str:
     Matches the same ``_COMPOSITION_DISTANCES``/``_COMPOSITION_ANGLES``
     vocabulary ``composition_slot_variation()`` itself draws from — never a
     second list. Comma-delimited, case-insensitive, tolerant of a trailing
-    period on the last chunk.
+    period on the last chunk. The canonical check requires the WHOLE chunk
+    to equal a term (Claude's own prompts keep these isolated as their own
+    chunk); the non-canonical check is a substring search within the chunk,
+    since real prompts embed the phrase inside a longer chunk (e.g. "wide
+    establishing shot at eye level") — dropping the whole chunk in that case
+    loses a few incidental words, an acceptable cost for removing a
+    genuinely conflicting framing statement.
     """
     chunks = [chunk.strip() for chunk in str(prompt or "").split(",")]
     kept = [
         chunk for chunk in chunks
         if chunk.rstrip(". ").casefold() not in _COMPOSITION_FRAMING_TERMS
+        and not _NONCANONICAL_DISTANCE_RE.search(chunk)
     ]
     return ", ".join(chunk for chunk in kept if chunk)
 
@@ -1277,6 +1317,32 @@ def _find_prompt_contradiction_issues(beats: list[dict]) -> list[StoryboardIssue
                     f"conflicting camera angle: {angle_hits}. A duplicate-"
                     "prompt repair likely appended a variation without "
                     f"removing the original. prompt={prompt[:160]!r}"
+                ),
+            ))
+
+        # Fix batch item 2 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 2a): a non-canonical wide/establishing/aerial framing
+        # statement (Claude's own prose) co-occurring with any canonical
+        # distance/angle clause (usually an appended duplicate-prompt-repair
+        # variation) is the same class of self-contradiction as two
+        # canonical phrases stacked — just not literally detectable by the
+        # exact-phrase-count checks above.
+        noncanonical_hits = sorted({
+            m.group(0).lower() for m in _NONCANONICAL_DISTANCE_RE.finditer(prompt)
+        })
+        if noncanonical_hits and (distance_hits or angle_hits):
+            issues.append(StoryboardIssue(
+                severity="MAJOR",
+                beat_order=order,
+                check="prompt_contradiction",
+                description=(
+                    f"flux_prompt for beat_order={order} states a non-canonical "
+                    f"wide/establishing/aerial framing ({noncanonical_hits}) "
+                    f"alongside a canonical composition clause "
+                    f"({sorted(distance_hits + angle_hits)}) — a duplicate-"
+                    "prompt repair likely appended a variation without "
+                    f"recognizing the earlier framing statement. "
+                    f"prompt={prompt[:160]!r}"
                 ),
             ))
 

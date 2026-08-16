@@ -146,5 +146,71 @@ class PromptContradictionValidatorTest(unittest.TestCase):
         self.assertEqual(contradiction_issues(beats), [])
 
 
+class NonCanonicalFramingContradictionTest(unittest.TestCase):
+    """Fix batch item 2 (code_report/prompt_mutation_pipeline_audit.md Tier
+    2a): a non-canonical wide/establishing/aerial framing statement in
+    Claude's own prose, co-occurring with an appended canonical composition
+    clause, is the same class of self-contradiction as two canonical
+    phrases stacked — just phrased differently. Fixture is the real
+    audited f71183e3 beat 1 prompt."""
+
+    def test_wide_establishing_shot_plus_canonical_close_up_is_flagged(self) -> None:
+        beats = [beat(
+            1,
+            "a narrow cobblestone lane, coffeehouse signs hanging overhead, "
+            "wide establishing shot, overcast diffuse daylight, "
+            "cinematic_cartoon illustration, no readable text, no logos, "
+            "close-up framing, low-angle upward view.",
+        )]
+
+        issues = contradiction_issues(beats)
+
+        self.assertEqual(len(issues), 1)
+        self.assertIn("wide establishing shot", issues[0]["description"])
+        self.assertIn("close-up framing", issues[0]["description"])
+
+    def test_aerial_view_plus_canonical_angle_is_flagged(self) -> None:
+        beats = [beat(
+            2,
+            "a walled city on the horizon, aerial view of the encampment, "
+            "photorealistic, over-the-shoulder angle.",
+        )]
+
+        self.assertEqual(len(contradiction_issues(beats)), 1)
+
+    def test_panoramic_plus_canonical_distance_is_flagged(self) -> None:
+        beats = [beat(
+            3,
+            "endless campfires across the plain, wide panoramic shot, "
+            "photorealistic, medium shot framing.",
+        )]
+
+        self.assertEqual(len(contradiction_issues(beats)), 1)
+
+    def test_wide_establishing_shot_alone_with_no_canonical_clause_is_not_flagged(self) -> None:
+        # A beat that only ever states its framing once (no appended
+        # canonical clause at all) has nothing to contradict.
+        beats = [beat(
+            4,
+            "a quiet suburban street, wide establishing shot at eye level, "
+            "photorealistic.",
+        )]
+
+        self.assertEqual(contradiction_issues(beats), [])
+
+    def test_bare_from_above_describing_light_is_not_flagged(self) -> None:
+        # Deliberately excluded from _NONCANONICAL_DISTANCE_RE: a corpus
+        # review showed "from above" overwhelmingly describes light-source
+        # direction in this pipeline's real prompts, not camera position.
+        # Must never be treated as a framing contradiction.
+        beats = [beat(
+            5,
+            "folded hands on a desk, faint lantern light from above, "
+            "photorealistic, close-up framing, eye-level angle.",
+        )]
+
+        self.assertEqual(contradiction_issues(beats), [])
+
+
 if __name__ == "__main__":
     unittest.main()

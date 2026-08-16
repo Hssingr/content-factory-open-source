@@ -271,6 +271,99 @@ class TestFramingClauseStrip(unittest.TestCase):
         self.assertEqual(contradiction_issues, [])
 
 
+class TestNonCanonicalFramingStrip(unittest.TestCase):
+    """Fix batch item 2 (code_report/prompt_mutation_pipeline_audit.md Tier
+    2a): a non-canonical wide/establishing/aerial framing statement in
+    Claude's own prose must also be stripped before a fresh canonical
+    variation is appended — not just the 10 exact canonical phrases."""
+
+    def test_strip_removes_wide_establishing_shot_embedded_in_a_longer_chunk(self):
+        stripped = _strip_existing_framing_clause(
+            "A quiet suburban street, wide establishing shot at eye level, photorealistic"
+        )
+        self.assertEqual(stripped, "A quiet suburban street, photorealistic")
+
+    def test_strip_removes_aerial_view_panoramic_and_overhead_view(self):
+        for phrase in ("aerial view of the encampment", "wide panoramic shot",
+                        "wide overhead view of the ridge", "sweeping shot of the valley"):
+            stripped = _strip_existing_framing_clause(f"A scene, {phrase}, photorealistic")
+            self.assertEqual(stripped, "A scene, photorealistic", f"failed for {phrase!r}")
+
+    def test_strip_never_removes_bare_from_above_light_language(self):
+        # "from above" describes light direction far more often than camera
+        # position in this pipeline's real prompts — must survive stripping.
+        stripped = _strip_existing_framing_clause(
+            "Folded hands on a desk, faint lantern light from above, photorealistic"
+        )
+        self.assertIn("faint lantern light from above", stripped)
+
+    def test_real_audited_f71183e3_beat_1_repairs_cleanly(self):
+        # The real fixture from the corpus audit (code_report/
+        # prompt_mutation_pipeline_audit.md Tier 2a) — a genuinely live gap,
+        # distinct from the double-canonical-clause finding in the same
+        # audit (which was historical data predating this stripper).
+        beats = [
+            _beat(0, environment="urban_street", motif="place",
+                  flux_prompt="A narrow cobblestone lane, coffeehouse signs hanging "
+                              "overhead, wide establishing shot, overcast diffuse "
+                              "daylight, cinematic_cartoon illustration, no readable "
+                              "text, no logos, close-up framing, low-angle upward view."),
+            _beat(1, environment="urban_street", motif="place",
+                  flux_prompt="A narrow cobblestone lane, coffeehouse signs hanging "
+                              "overhead, wide establishing shot, overcast diffuse "
+                              "daylight, cinematic_cartoon illustration, no readable "
+                              "text, no logos, close-up framing, low-angle upward view."),
+        ]
+        repaired, repairs = repair_duplicate_flux_prompts(beats)
+        self.assertTrue(repairs)
+        repaired_prompt = repaired[1]["flux_prompt"]
+        self.assertNotIn("wide establishing shot", repaired_prompt)
+        contradiction_issues = [
+            issue for issue in validate_storyboard(repaired)
+            if issue["check"] == "prompt_contradiction"
+        ]
+        self.assertEqual(contradiction_issues, [])
+
+
+class TestRepeatedRepairNeverDoubleStacks(unittest.TestCase):
+    """Fix batch item 2 root-cause finding (code_report/
+    prompt_mutation_pipeline_audit.md Tier 2a): a corpus audit found 330
+    beats with two full canonical composition-rotation phrases stacked in
+    one prompt. Root-caused via git history, not assumed: every affected
+    content item was created 2026-07-12 through 2026-07-16, weeks before
+    _strip_existing_framing_clause() was first introduced (2026-08-16) —
+    this is historical data predating the stripper's existence, not a
+    currently-reproducible defect. This test proves the CURRENT code
+    cannot produce a double-stack even under repeated re-invocation on its
+    own already-repaired output (a realistic re-entrant-pipeline scenario:
+    a retry, a stuck-state-recovery re-dispatch)."""
+
+    def test_re_running_repair_on_its_own_output_never_doubles_the_clause(self):
+        beats = [
+            _beat(0, flux_prompt="a wooden chest of coins, cartoon illustration"),
+            _beat(1, flux_prompt="a wooden chest of coins, cartoon illustration"),
+        ]
+        pass1, repairs1 = repair_duplicate_flux_prompts(
+            beats, issues=[{"check": "flux_prompt_exact_duplicate", "beat_order": 1}],
+        )
+        self.assertTrue(repairs1)
+
+        pass2, repairs2 = repair_duplicate_flux_prompts(
+            pass1, issues=[{"check": "flux_prompt_exact_duplicate", "beat_order": 1}],
+        )
+        final_prompt = pass2[1]["flux_prompt"].lower()
+        # A double-stack would show each phrase in the deterministically-
+        # selected variation twice — never more than once.
+        selected_variation = repairs2[0]["variation"] if repairs2 else repairs1[0]["variation"]
+        for phrase in selected_variation.split(", "):
+            self.assertEqual(final_prompt.count(phrase.lower()), 1, phrase)
+        contradiction_issues = [
+            issue for issue in validate_storyboard(pass2)
+            if issue["check"] == "prompt_contradiction"
+        ]
+        self.assertEqual(contradiction_issues, [])
+
+
 class TestDeterminismAndRotation(unittest.TestCase):
     def test_repeated_runs_produce_byte_identical_output(self):
         beats = [

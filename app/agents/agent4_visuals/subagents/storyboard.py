@@ -4882,6 +4882,7 @@ def generate_pending_beat_images(beats: list[dict], content_id: str) -> list[dic
             width=_SHORT_IMAGE_WIDTH, height=_SHORT_IMAGE_HEIGHT,
         )
         if new_url:
+            beat["generation_path"] = "primary"
             new_url = _dedupe_generated_image_once(
                 beat, new_url, content_id, tier_counts, pixel_ledger,
                 width=_SHORT_IMAGE_WIDTH, height=_SHORT_IMAGE_HEIGHT,

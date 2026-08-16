@@ -2121,6 +2121,16 @@ def _beat_extras(s: dict) -> dict:
         "render_risk": s.get("render_risk"),
         "selected_model": s.get("selected_model", ""),
         "routing_reason": s.get("routing_reason", ""),
+        # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 0b): which generation path actually produced this beat's
+        # media_url — "primary" (routed call succeeded), "hard_retry" (outer
+        # retry after a hard failure), "healed_attempt1"/"healed_attempt2"
+        # (_ensure_beat_image_healthy()'s ladder), or "neighbor_fill"
+        # (fill_failed_beats_from_neighbors() terminal fallback — this
+        # beat's media_url shows a DIFFERENT beat's image). "" for any beat
+        # predating this field. Mirrors the existing sfx_decision/sfx_reason
+        # provenance precedent already established for the SFX subsystem.
+        "generation_path": s.get("generation_path", ""),
         "image_complexity_tier": s.get("image_complexity_tier", ""),
         "image_complexity_score": s.get("image_complexity_score", 0),
         "image_complexity_facts": s.get("image_complexity_facts", {}),

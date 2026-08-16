@@ -150,6 +150,20 @@ class TestBeatExtrasSlimmed(unittest.TestCase):
             self.assertIn(field, extras, field)
             self.assertEqual(extras[field], f"value-{field}")
 
+    def test_generation_path_survives_persistence_and_defaults_to_empty(self):
+        # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 0b): provenance field, same persistence contract as every
+        # other field in this dict — present when set, defaults to "" for
+        # a legacy beat with no generation_path key at all.
+        beat = self._full_beat()
+        beat["generation_path"] = "neighbor_fill"
+        extras = vo._beat_extras(beat)
+        self.assertEqual(extras["generation_path"], "neighbor_fill")
+
+        legacy_beat = self._full_beat()
+        self.assertNotIn("generation_path", legacy_beat)
+        self.assertEqual(vo._beat_extras(legacy_beat)["generation_path"], "")
+
 
 class TestReviewMetadataRoundTrip(unittest.TestCase):
     """Real write (save_beat_review_metadata) -> real read

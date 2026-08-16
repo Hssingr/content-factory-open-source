@@ -141,6 +141,10 @@ class LetterboxHealthGateTest(unittest.TestCase):
         self.assertIn("a stone bridge", prompt)
         self.assertIn("heal1:letterboxed_image", mock_gen.call_args.kwargs["cache_key_extra"])
         self.assertEqual(beat["flux_prompt"], prompt)
+        # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 0b): generation_path records which attempt actually produced
+        # the final image.
+        self.assertEqual(beat["generation_path"], "healed_attempt1")
 
     def test_attempt_2_is_a_prompt_rewrite_not_the_same_prompt(self):
         """Operator preference: before neighbor duplication, try a genuinely
@@ -169,6 +173,7 @@ class LetterboxHealthGateTest(unittest.TestCase):
         self.assertIn("well-lit", rewrite_prompt)               # well-lit clause
         self.assertNotEqual(rewrite_prompt, mock_gen.call_args_list[0].args[0])
         self.assertIn("heal2:", mock_gen.call_args_list[1].kwargs["cache_key_extra"])
+        self.assertEqual(beat["generation_path"], "healed_attempt2")
 
     def test_both_attempts_failing_hands_off_to_neighbor_fill(self):
         with TemporaryDirectory() as tmp:

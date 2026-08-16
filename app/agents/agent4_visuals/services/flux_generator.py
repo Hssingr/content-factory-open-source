@@ -948,6 +948,7 @@ def _ensure_beat_image_healthy(
         )
         if remaining is None:
             beat["flux_prompt"] = prompt
+            beat["generation_path"] = f"healed_attempt{attempt}"
             logger.warning(
                 "BEAT_IMAGE_HEALED content=%s beat=%s attempt=%d code=%s new=%s",
                 content_id, idx, attempt, code, new_path,
@@ -1013,6 +1014,13 @@ def fill_failed_beats_from_neighbors(beats: list[dict], content_id: str) -> int:
         source = min(have, key=lambda j: (abs(j - i), j > i))
         beats[i]["media_url"] = beats[source]["media_url"]
         beats[i]["media_type"] = beats[source].get("media_type", "image")
+        # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 0b): this beat's media_url now shows a DIFFERENT beat's
+        # image — its own flux_prompt/visual_intent no longer describe
+        # what media_url actually points at. generation_path="neighbor_fill"
+        # is the provenance signal a future audit needs to know this
+        # without re-deriving it from logs.
+        beats[i]["generation_path"] = "neighbor_fill"
         filled += 1
         logger.warning(
             "BEAT_IMAGE_NEIGHBOR_REUSED content=%s beat=%s source_beat=%s media_url=%s",
@@ -1074,6 +1082,8 @@ def generate_all_beat_images(
         path = generate_beat_image_with_routing(
             beat, content_id, tier_counts, width=width, height=height,
         )
+        if path:
+            beat["generation_path"] = "primary"
         if not path:
             # Fix batch item 3 (code_report/prompt_mutation_pipeline_audit.md
             # Tier 3a): retry the beat's own ORIGINAL prompt with a fresh
@@ -1103,6 +1113,8 @@ def generate_all_beat_images(
                 width=width, height=height,
                 reference_image_urls=tuple(beat.get("character_reference_images") or ()),
             )
+            if path:
+                beat["generation_path"] = "hard_retry"
         if path:
             path = _dedupe_generated_image_once(
                 beat, path, content_id, tier_counts, pixel_ledger,

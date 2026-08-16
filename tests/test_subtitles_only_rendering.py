@@ -302,6 +302,13 @@ class TestNeighborReuseFallback(unittest.TestCase):
         self.assertNotEqual(out[1].get("visual_type"), "text_card")
         self.assertTrue(any("BEAT_IMAGE_NEIGHBOR_REUSED" in m for m in logs.output))
         self.assertFalse(any("__text_card__" in (b.get("media_url") or "") for b in out))
+        # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 0b): provenance — beats 0/2 generated normally, beat 1's
+        # image is borrowed from beat 0 and its own flux_prompt no longer
+        # describes what media_url shows.
+        self.assertEqual(out[0]["generation_path"], "primary")
+        self.assertEqual(out[1]["generation_path"], "neighbor_fill")
+        self.assertEqual(out[2]["generation_path"], "primary")
 
     def test_hard_retry_uses_the_beats_own_prompt_not_an_empty_string(self):
         # Fix batch item 3 (code_report/prompt_mutation_pipeline_audit.md
@@ -329,6 +336,20 @@ class TestNeighborReuseFallback(unittest.TestCase):
             hard_retry.call_args.args[0], "a specific story-grounded scene, cinematic",
         )
         self.assertEqual(hard_retry.call_args.kwargs.get("cache_key_extra"), "hard_retry:0")
+
+    def test_successful_hard_retry_is_tagged_generation_path_hard_retry(self):
+        beats = [_beat(0)]
+
+        def fake_routing(beat, content_id, tier_counts, **kwargs):
+            return None  # routed generation always hard-fails
+
+        with patch.object(flux_generator, "generate_beat_image_with_routing", side_effect=fake_routing), \
+             patch.object(flux_generator, "generate_beat_image", return_value="cache/cid/retried.jpg"), \
+             patch.object(flux_generator.time, "sleep"):
+            out = flux_generator.generate_all_beat_images(beats, "cid")
+
+        self.assertEqual(out[0]["media_url"], "cache/cid/retried.jpg")
+        self.assertEqual(out[0]["generation_path"], "hard_retry")
 
     def test_no_images_anywhere_fills_nothing(self):
         beats = [_beat(0), _beat(1)]

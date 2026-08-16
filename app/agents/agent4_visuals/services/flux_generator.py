@@ -974,6 +974,30 @@ def _append_full_bleed_clause(prompt: str) -> str:
     return f"{base}, {_FULL_BLEED_REROLL_CLAUSE}." if base else f"{_FULL_BLEED_REROLL_CLAUSE}."
 
 
+_NEIGHBOR_SOURCE_COMPROMISED_PATHS = frozenset(
+    {"neighbor_fill", "hard_retry", "healed_attempt1", "healed_attempt2"}
+)
+
+
+def _is_clean_neighbor_source(beat: dict) -> bool:
+    """True when a "have" beat is safe to donate as a neighbor-fill source.
+
+    Fix batch item 6 (code_report/prompt_mutation_pipeline_audit.md): the
+    prior positional-only search could copy from a beat that is itself a
+    compromise — a fallback-timed beat whose own script_text is
+    interpolated/uncertain, a beat that only produced an image after a
+    hard retry or the defect-healing ladder, or (chaining the problem) a
+    beat that is itself already showing a THIRD beat's borrowed image. A
+    "clean" source is one whose own content and image can be trusted at
+    face value: real Whisper-anchored timing, and a first-try image.
+    """
+    if beat.get("script_text_missing"):
+        return False
+    if beat.get("generation_path") in _NEIGHBOR_SOURCE_COMPROMISED_PATHS:
+        return False
+    return True
+
+
 def fill_failed_beats_from_neighbors(beats: list[dict], content_id: str) -> int:
     """Fill beats without a local image by reusing the nearest neighbour's image.
 
@@ -982,6 +1006,15 @@ def fill_failed_beats_from_neighbors(beats: list[dict], content_id: str) -> int:
     reuses the closest beat's already-generated image instead (earlier beat
     preferred on distance ties, matching how a held frame naturally extends).
     A legacy sentinel value is treated as "no image" and filled the same way.
+
+    Fix batch item 6: among beats with a local image, a "clean" one (real
+    Whisper-anchored timing, first-try image — see
+    ``_is_clean_neighbor_source()``) is preferred over the nearest one
+    positionally, so a fallback/compromise beat is never propagated as the
+    source for another beat's fallback. Falls back to the plain nearest-
+    positional search when no clean candidate exists at all — this never
+    blocks the pipeline; it only changes WHICH neighbor gets picked
+    (CLAUDE.md §11.4's never-block policy is otherwise unchanged).
 
     If NO beat in the list has a local image, nothing can be filled: media_urls
     stay empty and the content is stopped downstream by Agent 5's
@@ -1009,9 +1042,12 @@ def fill_failed_beats_from_neighbors(beats: list[dict], content_id: str) -> int:
         )
         return 0
 
+    clean_have = [i for i in have if _is_clean_neighbor_source(beats[i])]
+
     filled = 0
     for i in missing:
-        source = min(have, key=lambda j: (abs(j - i), j > i))
+        candidates = clean_have if clean_have else have
+        source = min(candidates, key=lambda j: (abs(j - i), j > i))
         beats[i]["media_url"] = beats[source]["media_url"]
         beats[i]["media_type"] = beats[source].get("media_type", "image")
         # Fix batch item 4 (code_report/prompt_mutation_pipeline_audit.md

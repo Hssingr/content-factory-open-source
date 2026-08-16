@@ -365,6 +365,68 @@ class TestNeighborReuseFallback(unittest.TestCase):
         self.assertEqual(beats[1]["media_url"], "cache/cid/0.jpg")
 
 
+class TestNeighborFillSourcePreference(unittest.TestCase):
+    """Fix batch item 6 (code_report/prompt_mutation_pipeline_audit.md): a
+    clean neighbor (real timing, first-try image) is preferred over the
+    nearest one positionally, so a compromise beat is never propagated as
+    another beat's fallback source."""
+
+    def test_prefers_a_clean_neighbor_over_a_nearer_fallback_timed_one(self):
+        beats = [
+            _beat(0, media_url="cache/cid/0.jpg", generation_path="primary"),
+            _beat(1, media_url="cache/cid/1.jpg", generation_path="primary",
+                  script_text_missing=True),  # nearer, but fallback-timed
+            _beat(2),  # missing
+        ]
+        filled = fill_failed_beats_from_neighbors(beats, "cid")
+        self.assertEqual(filled, 1)
+        # Beat 1 is positionally nearer to beat 2, but is fallback-derived —
+        # the clean beat 0 is chosen instead.
+        self.assertEqual(beats[2]["media_url"], "cache/cid/0.jpg")
+
+    def test_prefers_a_clean_neighbor_over_a_nearer_healed_one(self):
+        beats = [
+            _beat(0, media_url="cache/cid/0.jpg", generation_path="primary"),
+            _beat(1, media_url="cache/cid/1.jpg", generation_path="healed_attempt2"),
+            _beat(2),  # missing
+        ]
+        filled = fill_failed_beats_from_neighbors(beats, "cid")
+        self.assertEqual(filled, 1)
+        self.assertEqual(beats[2]["media_url"], "cache/cid/0.jpg")
+
+    def test_never_chains_a_neighbor_fill_as_a_source(self):
+        beats = [
+            _beat(0, media_url="cache/cid/0.jpg", generation_path="primary"),
+            _beat(1, media_url="cache/cid/0.jpg", generation_path="neighbor_fill"),
+            _beat(2),  # missing, nearest "have" is beat 1 (already borrowed)
+        ]
+        filled = fill_failed_beats_from_neighbors(beats, "cid")
+        self.assertEqual(filled, 1)
+        # Must reach back to the genuinely clean beat 0, not re-borrow
+        # through the already-borrowed beat 1.
+        self.assertEqual(beats[2]["media_url"], "cache/cid/0.jpg")
+
+    def test_falls_back_to_nearest_positional_when_no_clean_candidate_exists(self):
+        # Never-block policy unchanged: something must still fill the beat.
+        beats = [
+            _beat(0, media_url="cache/cid/0.jpg", script_text_missing=True),
+            _beat(1, media_url="cache/cid/1.jpg", generation_path="healed_attempt1"),
+            _beat(2),  # missing
+        ]
+        filled = fill_failed_beats_from_neighbors(beats, "cid")
+        self.assertEqual(filled, 1)
+        # No clean candidate exists at all — falls back to plain nearest.
+        self.assertEqual(beats[2]["media_url"], "cache/cid/1.jpg")
+
+    def test_beat_with_no_generation_path_or_script_text_missing_field_is_clean(self):
+        # Legacy beats predating fix batch items 4/5/6 have neither field —
+        # must be treated as clean (fail-open), not excluded by default.
+        beats = [_beat(0, media_url="cache/cid/0.jpg"), _beat(1)]
+        filled = fill_failed_beats_from_neighbors(beats, "cid")
+        self.assertEqual(filled, 1)
+        self.assertEqual(beats[1]["media_url"], "cache/cid/0.jpg")
+
+
 class TestRemapReusePool(unittest.TestCase):
     """Parent text-card beats are excluded from the child reuse pool (G-4.1)."""
 

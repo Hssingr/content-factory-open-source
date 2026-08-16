@@ -203,82 +203,6 @@ _TEXT_PROP_KEYWORD_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
     (kw, _plural_aware_keyword_pattern(kw)) for kw in _TEXT_PROP_KEYWORDS
 )
 
-# Phase A3.1: Schnell tends to draw gibberish even when a text-bearing object
-# is followed by several negative clauses. Reframe the *object class* into a
-# physical detail instead. The table is deliberately small and generic; it
-# never interprets story meaning. The original text-bearing subject is omitted
-# because retaining it as "context" still causes Schnell to draw the object.
-_TEXT_PROP_MATERIAL_REFRAMES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    # Architectural/freestanding signage — consolidated (214377ac audit
-    # finding 6c): a building/wall/street sign is a physically distinct
-    # concern from a price/notice board (a smaller, often chalk- or
-    # paper-faced object) and from a document/letter (paper correspondence).
-    # This group used to be split across two places — "signage"/"storefront"
-    # sat in the board group below, and "sign" had its own group further
-    # down — so a prompt using the word "signage" matched the board group's
-    # chalk/price-board reframe purely by array position, never reaching the
-    # correct signage reframe at all. Checked FIRST, ahead of every other
-    # group, so a signage/sign mention can never again lose to an
-    # unrelated group by table order. Confirmed against a real run (beats
-    # 18/21, code_report/214377ac_visual_storyboard_quality_optimizations.md
-    # finding 6c): beat 18's "signage" only ever matched the old board
-    # group's own exclusive keyword (the dedicated sign group's "sign"
-    # pattern cannot match "signage" — the trailing "-age" breaks the
-    # required word boundary), and is fixed by this group existing at all;
-    # beat 21's "single-letter sign panel" matched the document group's bare
-    # "letter" (via the hyphen being a real word boundary) purely because
-    # the document group was checked before the dedicated sign group — fixed
-    # by putting the signage group ahead of the document group entirely, in
-    # addition to 6c(2) below.
-    (("building sign", "wall sign", "storefront sign", "signage", "sign",
-      "street sign", "name tag", "label", "identification card", "id card", "license"),
-     ("weathered material, mounting hardware, edges, and a hand interacting with it",
-      "an edge-on view of the object, scuffed surface, fasteners, and shallow focus")),
-    # 214377ac audit finding 6c(2): the bare "letter" keyword matched inside
-    # "single-letter" (a hyphenated compound — the hyphen is a real regex
-    # word boundary, so `\bletter\b` matches "single-**letter**" even though
-    # the sentence is about signage, not correspondence). Multi-word phrases
-    # require the full phrase as contiguous text, so a hyphenated compound
-    # that only contains the bare word can no longer collide — see
-    # tests/test_text_prop_plural_and_spelled_out_era.py's hyphenated-compound
-    # regression coverage.
-    (("document", "report", "case file", "file folder", "a letter",
-      "handwritten letter", "love letter", "diary", "manuscript"),
-     ("paper texture, torn edges, folds, and a wax seal in close-up",
-      "creased paper fibers, period fasteners, ink-stained fingertips, and raking light",
-      "stacked paper edges, worn corners, binding thread, and hands sorting the pages")),
-    (("checklist", "list"),
-     ("a hand marking abstract rows on textured paper, with all marks out of focus",
-      "creased paper, repeated non-legible strokes, a blunt pencil, and strong side light")),
-    (("board", "price board", "notice board"),
-     ("chalk dust and a hand mid-stroke, with the board surface out of focus",
-      "weathered painted surface, mounting brackets, peeling edges, and street context",
-      "shopfront material details, worn trim, reflections, and an oblique unreadable sign face")),
-    (("screen", "phone screen", "text message", "phone message"),
-     ("screen glow reflected on a face and hands, with the display itself out of focus",
-      "a face lit by soft device glow, fingers gripping the dark edge, display turned away")),
-    (("newspaper", "article", "headline"),
-     ("newsprint texture, folded paper edges, ink grain, and hands holding the page",
-      "a rolled newspaper edge, coarse fibers, smudged ink texture, and a reader's hands")),
-    (("map", "map caption"),
-     ("creased map paper, route lines as non-legible shapes, a pointing hand, and surrounding terrain tools",)),
-    (("poster", "missing poster", "missing person poster", "wanted poster", "notice"),
-     ("torn paper fibers, fastening pins, weathered edges, and the surrounding wall context",
-      "a curling paper corner, paste residue, rough masonry, and an oblique unreadable surface")),
-    (("calendar",),
-     ("paper layers, a turning page, binding rings, and angled daylight",)),
-    (("book", "book cover", "cover", "ledger", "parchment", "scroll"),
-     ("aged material texture, binding or rolled edges, clasps, and hands interacting with it",
-      "worn cover corners, embossed texture without symbols, page edges, and a hand opening it",
-      "binding thread, deckled page edges, dust, and an edge-on close-up")),
-    (("banknote", "bank note", "bill"),
-     ("period paper currency seen edge-on, fibrous material, folds, and a hand exchanging it",
-      "a worn stack of period notes, frayed edges and ink texture, with faces out of focus")),
-    (("watermark", "artist credit", "credit line"),
-     ("the underlying scene reframed in a tight material-detail close-up with clean image edges",
-      "the main physical subject viewed from an oblique angle with uncluttered negative space")),
-)
-
 _META_RULE_FRAGMENT_RE = re.compile(
     r"\b(?:title[ -]?card(?: typography)?|no readable text|legible words?|"
     r"rule phrasing|prompt rule|do not render text)\b",
@@ -332,13 +256,6 @@ def preserve_character_descriptor_lines(beat: dict, prompt: str) -> str:
     parts = [part for part in (style_anchor, *lines, remainder) if part]
     return ", ".join(parts)
 
-_MATERIAL_CONTEXT_LIGHTING_RE = re.compile(
-    r"\b(?:under|in|with|lit by)\s+(?:a[n]?\s+)?"
-    r"(?:bright|well-lit|daylight|sunlit|fluorescent|incandescent|golden|overcast)"
-    r"[a-z -]{0,32}(?:light|lamp|lighting|sunlight|daylight)\b",
-    re.IGNORECASE,
-)
-
 # Applied to EVERY generated beat, not just text-prop beats (independent
 # review of real output found a stray "2024." watermark-style mark baked
 # into an ordinary portrait/window beat with no document/sign/poster subject
@@ -373,58 +290,32 @@ UNIVERSAL_NO_ARTIFACT_CLAUSE = f"{_NO_ARTIFACT_CLAUSE_BASE}, {_NO_LOGOS_CLAUSE}"
 # entrance"), right after the leading style-anchor clause.
 _PRIMARY_SUBJECT_WINDOW_WORDS = 8
 
-# Human-readable phrase per storyboard.py's _VALID_ENVIRONMENTS enum, used to
-# keep the beat's own environment in the rewritten prompt instead of
-# discarding it (Task 2a: "rewrite output preserves the original environment
-# ... descriptors"). "" for values with no natural standalone phrasing.
-_ENVIRONMENT_PHRASES: dict[str, str] = {
-    "underwater": "underwater",
-    "indoor_office": "in an office interior",
-    "indoor_domestic": "in a domestic interior",
-    "forest_nature": "outdoors in a natural forest setting",
-    "urban_street": "on an urban street",
-    "corridor_interior": "in an interior corridor",
-    "abstract_dark": "against a dark abstract backdrop",
-    "open_landscape": "in an open outdoor landscape",
-    "laboratory": "in a laboratory interior",
-    "industrial": "in an industrial interior",
-    "vehicle": "inside a vehicle",
-    "other": "",
-}
-
-# Best-effort, deterministic era/period phrase extraction from the ORIGINAL
-# prompt, so a full reframe doesn't silently drop a period the storyboard
-# prompt's own era/setting lock (CLAUDE.md §11.4 build_continuity_line_from_
-# blueprint) put there. Heuristic, not exhaustive — same accepted tradeoff as
-# every other deterministic keyword check in this codebase.
-#
-# Spelled-out decades (live-canary fix, content 3ff882b4): this codebase's own
-# storyboard prompts consistently spell numbers as words ("nineteen forties
-# Harlem", "It's Harlem, nineteen forty-seven") rather than digits — the same
-# TTS-adjacent convention narration text uses throughout this pipeline. The
-# original digit-only pattern (`[12]\d{3}s`) never matched any of them, so the
-# era-preservation safety net silently failed on almost every real beat from a
-# period story — exactly the content where losing the era matters most. The
-# added alternative matches "nineteen/eighteen <decade-word>" forms
-# ("nineteen forties", "nineteen forty", "nineteen forty-seven") without
-# requiring an exact calendar year.
-_ERA_DESCRIPTOR_RE = re.compile(
-    r"\b(?:\d{1,2}(?:st|nd|rd|th)[- ]century|medieval|ancient|victorian|"
-    r"edwardian|renaissance|colonial|prehistoric|byzantine|roman|greek|"
-    r"[12]\d{3}s|"
-    r"(?:nineteen|eighteen)[- ](?:twent(?:y|ies)|thirt(?:y|ies)|fort(?:y|ies)|"
-    r"fift(?:y|ies)|sixt(?:y|ies)|sevent(?:y|ies)|eight(?:y|ies)|ninet(?:y|ies)|"
-    r"oh|ten|hundred)(?:-[a-z]+)?)\b",
-    re.IGNORECASE,
-)
+# Beat fields scanned when the ONLY question is "does the prompt's own TEXT
+# genuinely describe a text-bearing object" — excludes "motif" deliberately.
+# _TEXT_PROP_FIELDS (above) includes "motif" for the broad on/off gate
+# (is_text_prop_beat()) and for naming which keyword to reference in the
+# de-emphasis clause — both harmless, non-destructive uses. But
+# _is_primary_subject_text_prop()'s motif=="document" short-circuit (below)
+# needs a check that is NOT trivially satisfied by the motif tag's own value:
+# scanning "motif" there would make the narrowing a no-op, since a beat
+# tagged motif="document" always contains the literal word "document" in its
+# own motif field. See code_report/prompt_mutation_pipeline_audit.md Tier 1a.
+_TEXT_PROP_PROMPT_ONLY_FIELDS: tuple[str, ...] = ("flux_prompt", "visual_intent")
 
 
-def _matched_text_prop_keyword(beat: dict) -> str | None:
-    """First text-prop keyword found anywhere across the detection fields, or
-    None. Shared by is_text_prop_beat() (detection) and
-    derive_text_prop_prompt() (so the de-emphasis fallback can name the same
-    keyword the detector matched, instead of a generic placeholder)."""
-    haystack = " ".join(str(beat.get(f, "") or "") for f in _TEXT_PROP_FIELDS).lower()
+def _matched_text_prop_keyword(
+    beat: dict, fields: tuple[str, ...] = _TEXT_PROP_FIELDS,
+) -> str | None:
+    """First text-prop keyword found anywhere across ``fields``, or None.
+
+    Shared by is_text_prop_beat() (detection, default fields including
+    "motif") and derive_text_prop_prompt() (so the de-emphasis clause can
+    name the same keyword the detector matched, instead of a generic
+    placeholder) — both use the default, broad field set.
+    _is_primary_subject_text_prop() passes ``fields=_TEXT_PROP_PROMPT_ONLY_FIELDS``
+    for its motif-short-circuit narrowing (see that constant's docstring).
+    """
+    haystack = " ".join(str(beat.get(f, "") or "") for f in fields).lower()
     for keyword, pattern in _TEXT_PROP_KEYWORD_PATTERNS:
         if pattern.search(haystack):
             return keyword
@@ -445,6 +336,17 @@ def _is_primary_subject_text_prop(beat: dict) -> bool:
     subject (head noun phrase), not merely present somewhere in the scene —
     see _PRIMARY_SUBJECT_WINDOW_WORDS above for the deterministic rule.
 
+    The ``visual_type``/``motif == "document"`` short-circuit now requires a
+    real keyword match in the prompt TEXT (``_TEXT_PROP_PROMPT_ONLY_FIELDS`` —
+    ``flux_prompt``/``visual_intent`` only, never ``motif`` itself) before
+    treating the beat as primary-subject. Before this narrowing, the tag
+    alone was sufficient — a beat whose prompt explicitly said "plain
+    unmarked payroll envelopes... blank timecards" (zero legible-text risk)
+    was still routed as primary-subject purely because Claude had tagged
+    ``motif="document"``. See
+    code_report/prompt_mutation_pipeline_audit.md Tier 1a/1d for the
+    corpus evidence this narrowing is based on.
+
     Uses _STYLE_MARKER_RE directly (not _style_anchor_chunks, which is
     comma-chunk-granular: a real prompt's leading style words and its own
     subject clause typically sit in the SAME first comma-chunk, e.g.
@@ -453,10 +355,12 @@ def _is_primary_subject_text_prop(beat: dict) -> bool:
     discard the subject clause along with the style words). Instead this
     slices right after the style-marker match itself, wherever it falls.
     """
-    if str(beat.get("visual_type", "") or "").lower() == "document":
-        return True
-    if str(beat.get("motif", "") or "").lower() == "document":
-        return True
+    motif_tagged_document = (
+        str(beat.get("visual_type", "") or "").lower() == "document"
+        or str(beat.get("motif", "") or "").lower() == "document"
+    )
+    if motif_tagged_document:
+        return _matched_text_prop_keyword(beat, fields=_TEXT_PROP_PROMPT_ONLY_FIELDS) is not None
 
     prompt = str(beat.get("flux_prompt", "") or "")
     style_match = _STYLE_MARKER_RE.search(prompt)
@@ -517,75 +421,88 @@ def build_no_artifact_clause(beat: dict, flux_prompt: str = "") -> str:
     return UNIVERSAL_NO_ARTIFACT_CLAUSE
 
 
+def _strip_meta_rule_fragments(prompt: str) -> str:
+    """Remove any comma-chunk that leaks prompt-construction instructional
+    vocabulary ("title card", "no readable text", "prompt rule", ...)
+    rather than describing the scene.
+
+    The storyboard system prompt explicitly forbids this ("never copy
+    instructional vocabulary... into it"), but Claude does not always
+    comply. The deleted destructive full-reframe path incidentally
+    filtered this out by discarding the entire original prompt; the
+    append-only paths below keep the original prompt verbatim, so they
+    need this explicit strip themselves. Reuses `_META_RULE_FRAGMENT_RE`
+    (already defined above, already used by `_style_anchor_chunks()`) —
+    never a second pattern list.
+    """
+    chunks = [chunk.strip() for chunk in str(prompt or "").split(",")]
+    kept = [chunk for chunk in chunks if chunk and not _META_RULE_FRAGMENT_RE.search(chunk)]
+    return ", ".join(kept)
+
+
 def _derive_deemphasis_prompt(beat: dict, matched_keyword: str) -> str:
     """Keep the original prompt, only de-emphasizing the text-bearing
-    element — used for a peripheral mention (not the primary subject) or
-    when the primary subject is text-bearing but no known material reframe
-    exists for it. Never fabricates a generic "the object" placeholder;
-    names the actual matched keyword instead."""
-    original = str(beat.get("flux_prompt", "") or "").rstrip(". ")
+    element — used for a peripheral mention (not the primary subject).
+    Never fabricates a generic "the object" placeholder; names the actual
+    matched keyword instead."""
+    original = _strip_meta_rule_fragments(str(beat.get("flux_prompt", "") or "")).rstrip(". ")
     clause = f"{matched_keyword} out of focus and unreadable in the background"
     rewritten = f"{original}, {clause}" if original else clause
     return preserve_character_descriptor_lines(beat, rewritten)
 
 
-def derive_text_prop_prompt(beat: dict) -> str:
-    """Reframe a text-bearing subject as material detail, deterministically.
+# A bare negative ("no legible text") leaves the model free to fill the
+# text-bearing surface with letterform-shaped gibberish anyway — this
+# positive clause gives it something concrete and non-textual to render
+# instead, occupying the space the way "no {X}" alone does not.
+_PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE = (
+    "surfaces show ruled line marks and ink strokes rather than letterforms, "
+    "no legible words"
+)
 
-    Only a PRIMARY-subject text prop with a known material reframe gets the
-    full texture-reframe rewrite. A peripheral mention, or a primary subject
-    this module has no reframe table entry for, is de-emphasized in place
-    instead — the original prompt is kept, never replaced with a generic
-    "the object" placeholder (Task 2a, code_report/TODO, 2026-08-05).
+
+def _derive_primary_subject_clause_prompt(beat: dict) -> str:
+    """Primary-subject text prop: keep the original prompt, append the
+    positive no-legible-text clause. See
+    _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE's comment for why positive."""
+    original = _strip_meta_rule_fragments(str(beat.get("flux_prompt", "") or "")).rstrip(". ")
+    rewritten = (
+        f"{original}, {_PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE}"
+        if original else _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE
+    )
+    return preserve_character_descriptor_lines(beat, rewritten)
+
+
+def derive_text_prop_prompt(beat: dict) -> str:
+    """Append a no-legible-text clause to the beat's own prompt — never
+    replace it.
+
+    The former "full reframe" path (which discarded the ENTIRE original
+    prompt and rebuilt a new one from a fixed material-texture table,
+    `_TEXT_PROP_MATERIAL_REFRAMES`) is deleted. It fired unconditionally on
+    any beat tagged `motif=="document"`, regardless of whether the prompt's
+    own text requested any legible text at all — a real corpus audit found
+    beats whose original prompt explicitly said "plain unmarked payroll
+    envelopes... blank timecards" (zero text-rendering risk) get discarded
+    and replaced with a generic, story-blind template anyway. A
+    corpus-wide search additionally found zero of 2482 persisted beats
+    where the story genuinely needs legible on-screen text, and
+    system_prompt.py's storyboard prompt already instructs Claude to avoid
+    making a text-bearing object the primary subject in the first place —
+    this function's job is now only to add one defensive clause on top of
+    whatever Claude already wrote, never to rebuild the scene. See
+    code_report/prompt_mutation_pipeline_audit.md Tier 1a/1b/1c/1d.
+
+    `_is_primary_subject_text_prop()` still distinguishes primary from
+    peripheral, but only to choose which clause to append:
+      - primary subject: `_PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE` (a
+        positive, non-textual detail to render instead of letterforms).
+      - peripheral mention: the existing, milder de-emphasis clause.
     """
     matched_keyword = _matched_text_prop_keyword(beat)
-    if not _is_primary_subject_text_prop(beat):
-        return _derive_deemphasis_prompt(beat, matched_keyword or "text")
-
-    descriptive_haystack = " ".join(
-        str(beat.get(field, "") or "")
-        for field in ("flux_prompt", "visual_intent")
-    ).lower()
-    fallback_haystack = str(beat.get("motif", "") or "").lower()
-    beat_order = int(beat.get("beat_order", 0) or 0)
-    reframe = None
-    for keywords, candidates in _TEXT_PROP_MATERIAL_REFRAMES:
-        if any(_plural_aware_keyword_pattern(keyword).search(descriptive_haystack) for keyword in keywords):
-            reframe = candidates[beat_order % len(candidates)]
-            break
-    else:
-        for keywords, candidates in _TEXT_PROP_MATERIAL_REFRAMES:
-            if any(_plural_aware_keyword_pattern(keyword).search(fallback_haystack) for keyword in keywords):
-                reframe = candidates[beat_order % len(candidates)]
-                break
-
-    if reframe is None:
-        # Primary subject, but this module has no reframe entry for it —
-        # de-emphasize the original rather than fabricate a generic line.
-        return _derive_deemphasis_prompt(beat, matched_keyword or "text")
-
-    original_prompt = str(beat.get("flux_prompt") or "")
-    style_chunks = _style_anchor_chunks(original_prompt)
-    style_anchor = ", ".join(style_chunks)
-    # _style_anchor_chunks is comma-chunk-granular: when the style words and
-    # the subject clause share one chunk with no comma between them
-    # ("cinematic cartoon illustration of an open ledger on a wooden desk"),
-    # it sweeps the subject INTO the anchor too — leaking the very
-    # text-bearing noun this reframe exists to remove. Fall back to slicing
-    # right after the style-marker match itself whenever the chunk-level
-    # anchor still contains the matched keyword.
-    if matched_keyword and _plural_aware_keyword_pattern(matched_keyword).search(style_anchor.lower()):
-        style_match = _STYLE_MARKER_RE.search(original_prompt)
-        style_anchor = original_prompt[:style_match.end()].strip(" ,") if style_match else ""
-    lighting_match = _MATERIAL_CONTEXT_LIGHTING_RE.search(original_prompt)
-    lighting = f", {lighting_match.group(0)}" if lighting_match else ""
-    env_phrase = _ENVIRONMENT_PHRASES.get(str(beat.get("environment", "") or "").lower(), "")
-    environment_clause = f", {env_phrase}" if env_phrase else ""
-    era_matches = dict.fromkeys(m.lower() for m in _ERA_DESCRIPTOR_RE.findall(original_prompt))
-    era_clause = f", {', '.join(era_matches)}" if era_matches else ""
-    body = f"{reframe}{lighting}{environment_clause}{era_clause}"
-    rewritten = f"{style_anchor}, {body}" if style_anchor else body
-    return preserve_character_descriptor_lines(beat, rewritten)
+    if _is_primary_subject_text_prop(beat):
+        return _derive_primary_subject_clause_prompt(beat)
+    return _derive_deemphasis_prompt(beat, matched_keyword or "text")
 
 
 def generate_beat_image_with_routing(

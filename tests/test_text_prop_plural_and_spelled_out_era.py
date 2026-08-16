@@ -3,27 +3,30 @@
 A beat whose original, on-topic prompt read "...a stack of freshly printed
 nineteen forties newspapers sliding off a printing press conveyor..." was
 silently reframed into a completely unrelated "wax seal on parchment" scene
-(confirmed by inspecting the actual generated image) because:
+because the reframe-table lookup used a strict `\\bnewspaper\\b` match, which
+does not match the plural "newspapers" — so the correct, on-topic reframe
+group was never selected, and the lookup fell through to a generic
+`motif == "document"` fallback with zero connection to the real scene.
 
-  1. The reframe-table lookup used a strict `\\bnewspaper\\b` match, which does
-     not match the plural "newspapers" — so the correct, on-topic "newspaper"
-     reframe group was never selected, and the lookup fell through to a
-     generic `motif == "document"` fallback with zero connection to the real
-     scene.
-  2. Even when a reframe group IS correctly selected, the era-preservation
-     regex only recognized digit-year eras ("1940s"), never this codebase's
-     own "nineteen forties" spelled-out convention — so the reframed prompt
-     lost its period setting entirely.
+Keyword matching now tolerates a trailing "s"/"es" plural
+(`_plural_aware_keyword_pattern`) — this remains true and load-bearing
+after fix batch item 1 (code_report/prompt_mutation_pipeline_audit.md
+Tier 1), even though the destructive reframe-table lookup itself is gone:
+plural-aware matching still drives both `is_text_prop_beat()`'s detection
+gate and `_is_primary_subject_text_prop()`'s classification.
 
-Both are fixed in `flux_generator.py`: keyword matching now tolerates a
-trailing "s"/"es" plural, and `_ERA_DESCRIPTOR_RE` recognizes spelled-out
-decades.
+The era-preservation regex (`_ERA_DESCRIPTOR_RE`) this file used to test
+directly no longer exists — it was only ever a helper for reconstructing
+an era phrase into the now-deleted reframed prompt. Era/period language is
+no longer at risk of being dropped at all: the fix means the original
+prompt (era phrase included) is never discarded in the first place.
 """
 
 from app.agents.agent4_visuals.services.flux_generator import (
-    _ERA_DESCRIPTOR_RE,
+    _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE,
     _is_primary_subject_text_prop,
     _matched_text_prop_keyword,
+    _plural_aware_keyword_pattern,
     derive_text_prop_prompt,
     is_text_prop_beat,
 )
@@ -49,59 +52,44 @@ _ORIGINAL_PROMPT = (
 )
 
 
-def test_plural_newspapers_still_resolves_to_the_newspaper_reframe_not_document_fallback():
+def test_plural_newspapers_still_detected_and_classified_primary():
     beat = _beat(_ORIGINAL_PROMPT)
     assert is_text_prop_beat(beat)
     assert _matched_text_prop_keyword(beat) is not None
+    # motif/visual_type are "document" here, and the prompt's own text
+    # names "newspapers" (plural) — the narrowed motif short-circuit
+    # (fix batch item 1) still correctly classifies this primary, because
+    # the plural-aware match finds a real keyword in the prompt text itself.
     assert _is_primary_subject_text_prop(beat)
 
-    out = derive_text_prop_prompt(beat)
 
-    # Must land on the content-specific "newspaper" reframe group, not the
-    # generic "document"/wax-seal fallback that previously fired because the
-    # plural form failed to match.
-    assert "newsprint" in out or "newspaper" in out.lower()
-    assert "wax seal" not in out
-    # The literal source noun itself must not survive (that's the whole
-    # point of the reframe — no readable-text object left in frame).
-    assert "newspapers" not in out.lower()
-
-
-def test_plural_form_preserves_spelled_out_era_in_reframed_prompt():
+def test_plural_form_original_scene_and_era_both_survive_verbatim():
+    # The exact real defect this file is named for: previously the plural
+    # miss caused the reframe to fall through to a generic template that
+    # dropped the newspaper/printing-press scene AND the "nineteen forties"
+    # era entirely. Now nothing is discarded — the fix for this defect is
+    # structural (never rebuild the prompt), not a smarter regex.
     beat = _beat(_ORIGINAL_PROMPT)
     out = derive_text_prop_prompt(beat)
+    assert "newspapers" in out.lower()
+    assert "printing press" in out.lower()
     assert "nineteen forties" in out.lower()
+    assert "dim industrial interior" in out.lower()
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE in out
 
 
-def test_plural_form_preserves_environment_in_reframed_prompt():
-    beat = _beat(_ORIGINAL_PROMPT)
-    out = derive_text_prop_prompt(beat)
-    assert "industrial interior" in out
-
-
-def test_era_descriptor_regex_matches_spelled_out_decades():
-    assert _ERA_DESCRIPTOR_RE.findall("nineteen forties Harlem street") == ["nineteen forties"]
-    assert _ERA_DESCRIPTOR_RE.findall("It's Harlem, nineteen forty-seven.") == ["nineteen forty-seven"]
-    assert _ERA_DESCRIPTOR_RE.findall("nineteen twenties speakeasy") == ["nineteen twenties"]
-    # Still matches the pre-existing digit-year and named-period forms.
-    assert _ERA_DESCRIPTOR_RE.findall("the 1940s look") == ["1940s"]
-    assert _ERA_DESCRIPTOR_RE.findall("a medieval castle") == ["medieval"]
-    # Never a false positive on an ordinary sentence with no era marker.
-    assert _ERA_DESCRIPTOR_RE.findall("documentary photograph, no era mentioned") == []
-
-
-def test_singular_newspaper_still_works_unchanged_regression():
-    # Same phrasing/shape as the pre-existing
-    # test_text_object_classes_are_reframed_with_one_consolidated_clause —
-    # proves the plural-matching change is additive and doesn't disturb the
-    # already-working singular case.
+def test_singular_newspaper_still_detected_unchanged_regression():
+    # Same phrasing/shape as the plural case — proves plural-matching is
+    # additive and doesn't disturb the already-working singular case.
     beat = _beat(
         "cinematic cartoon illustration, bold clean outlines, "
         "Straight-on view of a newspaper headline",
         motif="document", visual_type="document", environment="other",
     )
+    assert _is_primary_subject_text_prop(beat)
     out = derive_text_prop_prompt(beat)
-    assert "newsprint texture" in out
+    assert "newspaper headline" in out
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE in out
 
 
 def test_plural_calendar_and_document_keywords_also_match():
@@ -125,3 +113,31 @@ def test_plural_calendar_and_document_keywords_also_match():
         assert _matched_text_prop_keyword(beat_plural) == keyword_singular, (
             f"plural {keyword_plural!r} failed to match keyword {keyword_singular!r}"
         )
+
+
+def test_hyphenated_single_letter_does_not_match_multiword_letter_phrases():
+    # Folded in from the deleted tests/test_signage_document_group_consolidation.py
+    # (that file tested the now-deleted reframe-table's group resolution;
+    # this specific regression — a hyphenated compound like "single-letter"
+    # must not match the multi-word "a letter"/"handwritten letter"/"love
+    # letter" phrases via the hyphen's own word-boundary — is still real and
+    # still worth guarding directly on the pattern-matching primitive).
+    compounds = ("a single-letter sign", "a two-letter code", "a block-letter sign")
+    for text in compounds:
+        for phrase in ("a letter", "handwritten letter", "love letter"):
+            assert _plural_aware_keyword_pattern(phrase).search(text.lower()) is None, (
+                f"{phrase!r} unexpectedly matched inside {text!r}"
+            )
+
+
+def test_genuine_letter_mention_still_matches():
+    # _TEXT_PROP_KEYWORDS (the detection list) carries the bare "letter"
+    # keyword — a separate list from the deleted reframe table's own
+    # "a letter"/"handwritten letter"/"love letter" multi-word phrases
+    # (which existed only to dodge a hyphenated-compound false positive at
+    # the reframe-GROUP-selection layer, not at detection).
+    beat = _beat(
+        "watercolor illustration, she opens a letter from her sister",
+        motif="other", visual_type="b-roll",
+    )
+    assert _matched_text_prop_keyword(beat) == "letter"

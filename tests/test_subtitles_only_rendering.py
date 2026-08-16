@@ -23,6 +23,7 @@ from app.config import settings
 from app.agents.agent4_visuals.services import flux_generator
 from app.agents.agent4_visuals.services.flux_generator import (
     UNIVERSAL_NO_ARTIFACT_CLAUSE,
+    _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE,
     fill_failed_beats_from_neighbors,
 )
 from app.agents.agent4_visuals.subagents.storyboard import (
@@ -258,19 +259,18 @@ class TestBeatBuildNormalization(unittest.TestCase):
         self.assertEqual(out["flux_prompt"], f"{raw['flux_prompt']}, {UNIVERSAL_NO_ARTIFACT_CLAUSE}")
 
     def test_text_prop_sanitized_without_overlay(self):
-        # Task 2a (code_report/TODO, 2026-08-05) scoped the sanitizer to the
-        # PRIMARY subject: "poster" here sits within the first
-        # _PRIMARY_SUBJECT_WINDOW_WORDS of the prompt body (no style-marker
-        # prefix in this fixture, so the whole 6-word prompt is the body),
-        # so this is a full material-texture reframe, not the older
-        # append-a-clause-to-the-original-prompt behavior. The reframed
-        # output must never contain the original readable-text-bearing
-        # subject, must never contain the "the object" placeholder, and must
+        # Fix batch item 1 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 1) deleted the destructive full-reframe rewrite: "poster"
+        # sits within the primary-subject window, so this beat still gets
+        # the primary-subject no-legible-text clause appended — but the
+        # original subject is now PRESERVED verbatim, never erased. The
+        # output must never contain the "the object" placeholder, and must
         # still carry the universal no-artifact clause.
         raw = _beat(0, flux_prompt="missing person poster on a pole",
                     visual_intent="a missing person poster on a pole")
         out = _build_beat_section(raw, 0, 0, 3000, "narration")
-        self.assertNotIn("poster", out["flux_prompt"].lower())
+        self.assertIn("missing person poster on a pole", out["flux_prompt"])
+        self.assertIn(_PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE, out["flux_prompt"])
         self.assertNotIn("the object", out["flux_prompt"])
         self.assertIn(UNIVERSAL_NO_ARTIFACT_CLAUSE, out["flux_prompt"])
         # …the overlay-derivation half remains gone: no "MISSING" label.

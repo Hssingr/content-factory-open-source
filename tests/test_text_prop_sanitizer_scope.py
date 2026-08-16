@@ -1,10 +1,19 @@
 """Runtime proof for Task 2a (code_report/TODO, 2026-08-05): the text-prop
-sanitizer only does a full material-texture reframe when the text-bearing
-object is the prompt's own PRIMARY subject — not merely present somewhere in
-the scene — and never emits a generic "the object" placeholder.
+handler only chooses the PRIMARY-subject clause when the text-bearing
+object is the prompt's own primary subject — not merely present somewhere
+in the scene — and never emits a generic "the object" placeholder.
+
+Updated for fix batch item 1 (code_report/prompt_mutation_pipeline_audit.md
+Tier 1): the destructive full-reframe rewrite is gone. Both the primary and
+peripheral paths now keep the beat's own original prompt intact and only
+append one clause — see test_text_prop_material_reframe.py for the fuller
+append-only contract coverage. This file focuses on the primary/peripheral
+SCOPING decision itself (`_is_primary_subject_text_prop()`), including the
+narrowed motif=="document" short-circuit.
 """
 
 from app.agents.agent4_visuals.services.flux_generator import (
+    _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE,
     _is_primary_subject_text_prop,
     derive_text_prop_prompt,
     is_text_prop_beat,
@@ -34,67 +43,69 @@ def test_peripheral_newspaper_mention_survives_intact_with_deemphasis():
     assert not _is_primary_subject_text_prop(beat)
 
     out = derive_text_prop_prompt(beat)
-    # The original scene survives — it is not replaced with a canned
-    # material-texture reframe.
+    # The original scene survives — it is not replaced with anything.
     assert "busy morning market street" in out
     assert "vendors calling out" in out
     # The text-bearing element is de-emphasized, not removed.
     assert "newspaper out of focus and unreadable" in out
     assert "the object" not in out
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE not in out
 
 
-def test_ledger_as_primary_subject_gets_rewritten_with_environment_preserved():
+def test_ledger_as_window_primary_subject_keeps_original_and_appends_clause():
     beat = _beat(
         "cinematic cartoon illustration of an open ledger on a wooden desk, "
         "ink-stained pages, warm afternoon light",
         environment="indoor_office",
     )
     assert is_text_prop_beat(beat)
+    # motif/visual_type are "other"/"b-roll" here — primary-subject status
+    # comes from the window-text rule (ledger sits within the first 8 words
+    # of the body), not the motif short-circuit.
     assert _is_primary_subject_text_prop(beat)
 
     out = derive_text_prop_prompt(beat)
-    # Full material reframe applied (the ledger subject itself is gone).
-    assert "ledger" not in out.lower()
-    # Style anchor preserved (word-of-subject fusion means only the style
-    # marker itself survives, not the trailing "illustration" — safe over
-    # polished, since the alternative risks leaking the subject noun).
-    assert out.startswith("cinematic cartoon")
-    # Environment preserved instead of silently dropped.
-    assert "office interior" in out
+    # The subject itself is no longer erased — this is the core behavior
+    # change: the original prompt is preserved verbatim.
+    assert "ledger" in out.lower()
+    assert out.startswith("cinematic cartoon illustration of an open ledger")
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE in out
     assert "the object" not in out
 
 
-def test_document_visual_type_is_always_primary_subject_regardless_of_prompt_position():
+def test_document_visual_type_with_matching_prompt_text_is_primary():
     beat = _beat(
         "cinematic cartoon illustration of a cluttered desk scene, "
         "papers scattered everywhere, a single report visible at the edge of frame",
         visual_type="document",
         environment="indoor_office",
     )
-    # A structured visual_type=="document" classification is a strong signal
-    # on its own, independent of where the keyword happens to sit in the text.
+    # visual_type=="document" alone is no longer sufficient — it also needs
+    # a real keyword match in the prompt/visual_intent TEXT. This beat's own
+    # text says "report" (a real _TEXT_PROP_KEYWORDS entry), so it still
+    # qualifies as primary.
     assert _is_primary_subject_text_prop(beat)
     out = derive_text_prop_prompt(beat)
-    assert "report" not in out.lower()
+    assert "report" in out.lower()
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE in out
     assert "the object" not in out
 
 
-def test_primary_subject_with_no_reframe_table_entry_deemphasizes_instead_of_placeholder():
-    # "watermark"/"artist credit"/"credit line" DO have a table entry, so
-    # construct a beat whose ONLY matched keyword genuinely has no material-
-    # reframe table entry to exercise the no-match fallback branch: none of
-    # the current keywords lack an entry, so this proves the *mechanism*
-    # holds even under a forced no-match by monkeypatching one keyword's
-    # window position without an entry — instead, prove indirectly via the
-    # public contract: every real keyword's fallback path still never emits
-    # the placeholder string, checked across the entire keyword list.
-    from app.agents.agent4_visuals.services.flux_generator import _TEXT_PROP_KEYWORDS
-
-    for keyword in _TEXT_PROP_KEYWORDS:
-        beat = _beat(f"cinematic cartoon illustration of a {keyword} up close",
-                      environment="other")
-        out = derive_text_prop_prompt(beat)
-        assert "the object" not in out, f"keyword={keyword!r} produced placeholder: {out!r}"
+def test_document_motif_alone_with_no_textual_match_is_no_longer_primary():
+    # The exact real defect the narrowing fixes: motif=="document" tagged by
+    # Claude, but the beat's own prompt text names nothing text-bearing at
+    # all (a person carrying an unlabeled crate, say). Before the fix, the
+    # motif tag alone was sufficient to force the destructive path.
+    beat = _beat(
+        "cinematic cartoon illustration of a warehouse worker carrying a "
+        "plain wooden crate across a loading dock, morning light",
+        motif="document",
+        environment="industrial",
+    )
+    assert not _is_primary_subject_text_prop(beat)
+    out = derive_text_prop_prompt(beat)
+    assert "wooden crate" in out
+    assert _PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE not in out
 
 
 def test_no_output_ever_contains_the_object_placeholder_across_all_keywords():

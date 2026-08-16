@@ -214,10 +214,15 @@ class TestVisualBibleLayerFullyRemoved(unittest.TestCase):
         self.assertFalse(hasattr(visual_orchestrator, "_FINAL_PROMPT_VALIDATION_CHECKS"))
 
 
-class TestTextPropSanitizerMaterialReframe(unittest.TestCase):
-    """Roadmap A3.1: text objects become physical material details."""
+class TestTextPropSanitizerKeepsSubjectVerbatim(unittest.TestCase):
+    """Fix batch item 1 (code_report/prompt_mutation_pipeline_audit.md
+    Tier 1): the destructive material-reframe rewrite this class used to
+    test is deleted. `derive_text_prop_prompt()` now only appends a
+    no-legible-text clause — it never rebuilds or erases the subject,
+    fulfilling this file's own docstring item 5 exactly ("Claude's own
+    prompt survives verbatim, plus exactly one no-readable-text clause")."""
 
-    def test_reframes_subject_without_repeating_text_object(self):
+    def test_keeps_subject_and_appends_no_legible_text_clause(self):
         beat = {
             "flux_prompt": "A weathered case file left open on a warehouse desk, dust in the air",
             "visual_intent": "evidence of the cover-up",
@@ -225,18 +230,20 @@ class TestTextPropSanitizerMaterialReframe(unittest.TestCase):
         }
         self.assertTrue(flux_generator.is_text_prop_beat(beat))
         result = flux_generator.derive_text_prop_prompt(beat)
-        self.assertTrue(result.startswith("paper texture"))
-        self.assertNotIn("case file", result)
-        self.assertNotIn("no readable text", result)
+        self.assertTrue(result.startswith("A weathered case file left open"))
+        self.assertIn("case file", result)
+        self.assertIn(flux_generator._PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE, result)
         # No old framing/negative-wall artifacts.
         self.assertNotIn("blank and unmarked", result)
         self.assertNotIn("illegible or blank surface only", result)
 
-    def test_reframes_visual_intent_when_prompt_empty(self):
+    def test_uses_visual_intent_clause_when_prompt_empty(self):
         beat = {"flux_prompt": "", "visual_intent": "a case file on a desk", "motif": "document"}
         result = flux_generator.derive_text_prop_prompt(beat)
-        self.assertTrue(result.startswith("paper texture"))
-        self.assertNotIn("case file", result)
+        # visual_intent is not itself copied into flux_prompt by this
+        # function (it never was) — with an empty original prompt, the
+        # bare appended clause is the entire result.
+        self.assertEqual(result, flux_generator._PRIMARY_SUBJECT_NO_LEGIBLE_TEXT_CLAUSE)
 
     def test_helper_functions_for_old_rewrite_mechanism_are_gone(self):
         for name in (

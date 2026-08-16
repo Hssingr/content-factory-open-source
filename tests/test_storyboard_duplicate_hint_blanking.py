@@ -218,8 +218,15 @@ class TestWiredIntoRealStoryboardChain(unittest.TestCase):
         self.assertEqual(sources[3], "whisper_transcript")
         # Beat 2 — the duplicate whose hint got blanked — degrades cleanly to
         # local proportional interpolation instead of a doomed/spurious
-        # search, and never poisons its real-anchored neighbours.
-        self.assertEqual(sources[2], "proportional_fallback_span_text")
+        # search, and never poisons its real-anchored neighbours. Its final
+        # source is "regenerated_from_fallback_span" rather than
+        # "proportional_fallback_span_text": 214377ac audit finding 4's
+        # fallback-visual-regeneration pass (_regenerate_fallback_beat_visuals(),
+        # wired into split_into_beats() right after this test's own duplicate-
+        # hint path resolves) now picks up every untouched fallback beat and
+        # regenerates its visual content unconditionally — this stub's single
+        # canned generate_storyboard_batch() response services that call too.
+        self.assertEqual(sources[2], "regenerated_from_fallback_span")
         self.assertTrue(sections[2]["script_text_missing"])
         self.assertFalse(sections[1]["script_text_missing"])
         self.assertFalse(sections[3]["script_text_missing"])

@@ -142,6 +142,61 @@ class RealPunctuatedSpanTextTest(unittest.TestCase):
         result = _real_punctuated_span_text(0, 300, flat, words, norm_tokens, token_word_idx, "en")
         self.assertEqual(result, "")
 
+    def test_short_overlapping_probe_span_recovers_instead_of_empty(self):
+        # Live-canary fix (214377ac audit finding 4 follow-up): a span short
+        # enough that the first-5/last-5-word probe windows overlap (or are
+        # identical) used to return "" — the end-probe search started AFTER
+        # the whole start-probe match, so it could never re-find text
+        # already consumed locating the start. Real content showed this
+        # emptying every one of a run's 5 short fallback spans.
+        voice_script = (
+            "He opened the door slowly. Workers unbolt the old sign from the "
+            "wall. Everyone watched in silence."
+        )
+        words_seq = voice_script.replace(".", "").split()
+        pairs = [(w, i * 200, (i + 1) * 200) for i, w in enumerate(words_seq)]
+        flat = _flatten_transcript(_whisper_words(pairs))
+        words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, "en")
+
+        idx = words_seq.index("Workers")
+        start_ms, end_ms = idx * 200, (idx + 3) * 200  # "Workers unbolt the" — 3 words
+        result = _real_punctuated_span_text(start_ms, end_ms, flat, words, norm_tokens, token_word_idx, "en")
+        self.assertEqual(result, "Workers unbolt the")
+
+    def test_six_word_overlapping_probe_span_recovers_all_words(self):
+        # A span where start/end probes overlap but are NOT identical (6
+        # raw words, probes are first-5/last-5) — still fully recoverable.
+        voice_script = "X, an everything app, with Linda installed as chief executive."
+        words_seq = voice_script.replace(",", "").replace(".", "").split()
+        pairs = [(w, i * 200, (i + 1) * 200) for i, w in enumerate(words_seq)]
+        flat = _flatten_transcript(_whisper_words(pairs))
+        words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, "en")
+
+        start_ms, end_ms = 0, 6 * 200  # "X an everything app with Linda"
+        result = _real_punctuated_span_text(start_ms, end_ms, flat, words, norm_tokens, token_word_idx, "en")
+        self.assertEqual(result, "X, an everything app, with Linda")
+
+    def test_long_non_overlapping_span_still_uses_real_end_probe_verification(self):
+        # Sanity: the fix must not silently switch every span to
+        # count-based recovery — a long span (no probe overlap, >9 raw
+        # words) still goes through the two-probe path. Proven by tripping
+        # the pre-existing "end probe not locatable" failure mode: Whisper
+        # misheard the last few words as something that doesn't appear in
+        # voice_script at all, so the end probe can never be located even
+        # though the start probe (the first 5 real words) matches fine.
+        voice_script = "one two three four five six seven eight nine ten eleven"
+        words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, "en")
+        flat = _flatten_transcript(_whisper_words([
+            ("one", 0, 200), ("two", 200, 400), ("three", 400, 600),
+            ("four", 600, 800), ("five", 800, 1000), ("six", 1000, 1200),
+            # Misheard tail — none of these appear in voice_script, so the
+            # end probe ("completely garbled misheard words") can't match.
+            ("completely", 1200, 1400), ("garbled", 1400, 1600),
+            ("misheard", 1600, 1800), ("words", 1800, 2000),
+        ]))
+        result = _real_punctuated_span_text(0, 2000, flat, words, norm_tokens, token_word_idx, "en")
+        self.assertEqual(result, "")
+
 
 class SplitLongFallbackBeatsTest(unittest.TestCase):
     def _script_and_transcript(self):

@@ -81,6 +81,9 @@ class FluxFailureLoggingTest(unittest.TestCase):
         self.assertIn("prompt cascade exhausted", "\n".join(logs.output))
 
     def test_call_fal_logs_exception_type_and_message_before_returning_none(self) -> None:
+        """A repeated transient failure exhausts `_FAL_TRANSPORT_ATTEMPTS`
+        (retried on the SAME prompt, never a different one) before `_call_fal()`
+        finally gives up and returns None."""
         def fail_if_downloaded(*args, **kwargs):
             raise AssertionError("httpx.get should not run after a fal client failure")
 
@@ -96,10 +99,13 @@ class FluxFailureLoggingTest(unittest.TestCase):
                 cache_dir = media_path / "cache" / "content-1"
                 cache_dir.mkdir(parents=True)
 
-                with self.assertLogs(
-                    "app.services.flux_client",
-                    level="ERROR",
-                ) as logs:
+                with (
+                    patch.object(flux_client.time, "sleep") as sleep_mock,
+                    self.assertLogs(
+                        "app.services.flux_client",
+                        level="WARNING",
+                    ) as logs,
+                ):
                     result = flux_client._call_fal(
                         "empty office desk, morning light",
                         cache_dir,
@@ -113,11 +119,19 @@ class FluxFailureLoggingTest(unittest.TestCase):
 
         combined = "\n".join(logs.output)
         self.assertIsNone(result)
+        # Retried the identical prompt _FAL_TRANSPORT_ATTEMPTS times (never
+        # downgraded to a different prompt tier — that's the caller's job).
+        self.assertEqual(sleep_mock.call_count, flux_client._FAL_TRANSPORT_ATTEMPTS - 1)
+        self.assertEqual(
+            combined.count("FAL_IMAGE_TRANSPORT_RETRY"),
+            flux_client._FAL_TRANSPORT_ATTEMPTS - 1,
+        )
         self.assertIn("FAL_IMAGE_FAILED", combined)
         self.assertIn("model=schnell", combined)
         self.assertIn("endpoint=fal-ai/flux-1/schnell", combined)
         self.assertIn("exception_type=StubFalClientError", combined)
         self.assertIn("exception_message=stubbed fal outage", combined)
+        self.assertIn("transport retries exhausted", combined)
 
 
 if __name__ == "__main__":

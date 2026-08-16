@@ -25,6 +25,7 @@ from app.agents.agent4_visuals.services.visual_orchestrator import (
 from app.agents.agent4_visuals.subagents.storyboard_validator import (
     _COMPOSITION_ROTATION,
     _DUPLICATE_REPAIR_CHECKS,
+    _strip_existing_framing_clause,
     composition_slot_variation,
     find_duplicate_prompt_beat_orders,
     repair_duplicate_flux_prompts,
@@ -203,6 +204,71 @@ class TestNearDuplicateBeatRepair(unittest.TestCase):
         self.assertEqual([r["beat_order"] for r in repairs], [0])
         self.assertNotEqual(repaired[0]["flux_prompt"], beats[0]["flux_prompt"])
         self.assertEqual(repaired[1]["flux_prompt"], beats[1]["flux_prompt"])
+
+
+class TestFramingClauseStrip(unittest.TestCase):
+    """6b: the repair must never leave two conflicting composition clauses
+    in one prompt — see code_report/214377ac_visual_storyboard_quality_optimizations.md
+    finding 6b, and check 23 (prompt_contradiction)."""
+
+    def test_strip_removes_a_distance_and_an_angle_clause(self):
+        stripped = _strip_existing_framing_clause(
+            "An empty office lobby, wide shot framing, eye-level angle, photorealistic"
+        )
+        self.assertEqual(stripped, "An empty office lobby, photorealistic")
+
+    def test_strip_is_a_no_op_on_a_prompt_with_no_framing_clause(self):
+        stripped = _strip_existing_framing_clause("An empty office lobby, photorealistic")
+        self.assertEqual(stripped, "An empty office lobby, photorealistic")
+
+    def test_strip_handles_trailing_period_on_last_chunk(self):
+        stripped = _strip_existing_framing_clause("An empty office lobby, close-up framing.")
+        self.assertEqual(stripped, "An empty office lobby")
+
+    def test_repaired_prompt_carries_only_the_new_framing_not_the_old(self):
+        beats = [
+            _beat(0, environment="forest_nature", motif="exterior",
+                  flux_prompt="Ancient forest canopy, wide shot, photorealistic"),
+            _beat(1, environment="urban_street", motif="room", effect="pan",
+                  flux_prompt="An empty office lobby, medium shot framing, "
+                              "low-angle upward view, photorealistic"),
+            _beat(2, environment="laboratory", motif="clock", effect="push_in",
+                  flux_prompt="An empty office lobby, medium shot framing, "
+                              "low-angle upward view, photorealistic"),
+        ]
+        repaired, repairs = repair_duplicate_flux_prompts(beats)
+
+        self.assertEqual([r["beat_order"] for r in repairs], [2])
+        repaired_prompt = repaired[2]["flux_prompt"]
+        # The old framing clause is gone...
+        self.assertNotIn("medium shot framing", repaired_prompt)
+        self.assertNotIn("low-angle upward view", repaired_prompt)
+        # ...replaced by exactly the new variation, appended once.
+        self.assertIn(repairs[0]["variation"], repaired_prompt)
+
+    def test_check_23_prompt_contradiction_does_not_fire_after_repair(self):
+        # The real end-to-end proof: before the 6b fix, this exact shape
+        # (repair appending a second, conflicting framing clause) is what
+        # check 23 exists to catch. After the fix, validate_storyboard() on
+        # the REPAIRED beats must find zero prompt_contradiction issues.
+        beats = [
+            _beat(0, environment="forest_nature", motif="exterior",
+                  flux_prompt="Ancient forest canopy, wide shot, photorealistic"),
+            _beat(1, environment="urban_street", motif="room", effect="pan",
+                  flux_prompt="An empty office lobby, medium shot framing, "
+                              "low-angle upward view, photorealistic"),
+            _beat(2, environment="laboratory", motif="clock", effect="push_in",
+                  flux_prompt="An empty office lobby, medium shot framing, "
+                              "low-angle upward view, photorealistic"),
+        ]
+        repaired, repairs = repair_duplicate_flux_prompts(beats)
+        self.assertTrue(repairs)  # sanity: a repair actually happened
+
+        contradiction_issues = [
+            issue for issue in validate_storyboard(repaired)
+            if issue["check"] == "prompt_contradiction"
+        ]
+        self.assertEqual(contradiction_issues, [])
 
 
 class TestDeterminismAndRotation(unittest.TestCase):

@@ -194,6 +194,17 @@ class Settings(BaseSettings):
     # mismatched flashes.
     min_fallback_beat_hold_ms: int = 1600
 
+    # 214377ac audit finding 4 / Gate C: a fallback beat's visual content
+    # was authored for a DIFFERENT narration position than where proportional
+    # interpolation finally placed it — that mismatch is not detectable by
+    # any deterministic scoring signal tested (content-word overlap and
+    # proper-noun overlap both failed to separate known-bad fallback beats
+    # from good real-anchored ones on real data), so fallback status itself
+    # (script_text_missing=True) is treated as the defect and regenerated
+    # unconditionally, capped per content to bound worst-case paid-call cost.
+    # See _regenerate_fallback_beat_visuals() in agent4_visuals/subagents/storyboard.py.
+    fallback_beat_visual_regen_cap: int = 5
+
     # Post-render verification: run ffprobe/blackdetect/silencedetect after every render.
     # Set VERIFY_RENDERS=false to skip (e.g. in CI or when ffmpeg is unavailable).
     verify_renders: bool = True

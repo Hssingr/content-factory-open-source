@@ -118,6 +118,24 @@ class ForceSplitGroupCompositionVariationTest(unittest.TestCase):
         force_split_group_composition_variation(beats)
         self.assertEqual(original["flux_prompt"], "untouched")
 
+    def test_varied_beat_with_a_preexisting_framing_clause_never_states_two(self):
+        # 214377ac audit finding 6b: this call site had the identical
+        # blind-append bug repair_duplicate_flux_prompts() had — appending a
+        # new composition variation without stripping a conflicting one the
+        # sub-beat's own prompt already carried.
+        beats = [
+            _beat(0, split_group_id="split_6",
+                  flux_prompt="notes being printed, wide shot framing, eye-level angle"),
+            _beat(1, split_group_id="split_6",
+                  flux_prompt="notes being inspected, medium shot framing, "
+                              "low-angle upward view"),
+        ]
+        repaired, repairs = force_split_group_composition_variation(beats)
+        varied_prompt = repaired[1]["flux_prompt"]
+        self.assertNotIn("medium shot framing", varied_prompt)
+        self.assertNotIn("low-angle upward view", varied_prompt)
+        self.assertIn(repairs[0]["variation"], varied_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,7 +51,7 @@ from app.models import VideoSection
 from app.services.claude_client import call_claude_structured_with_usage
 from app.agents.agent4_visuals.services.flux_generator import (
     CANONICAL_CHARACTER_DESCRIPTOR_KEY,
-    UNIVERSAL_NO_ARTIFACT_CLAUSE,
+    build_no_artifact_clause,
     _dedupe_generated_image_once,
     _ensure_beat_image_healthy,
     canonical_character_descriptor,
@@ -1194,18 +1194,42 @@ def _real_punctuated_span_text(
     every fallback beat already uses for its own ``script_text``) and
     locates each probe in ``voice_script``'s own tokens (forward-only,
     monotonic — same shape as every other hint-locating mechanism in this
-    module). Returns ``""`` if either probe can't be located — the caller
-    treats that as "nothing to split," never a guess.
+    module). Returns ``""`` if the start probe can't be located — the
+    caller treats that as "nothing to recover," never a guess.
+
+    Short-span fix (214377ac audit finding 4 follow-up, live-canary): when
+    ``span_words`` is short enough that the first-``_LONG_FALLBACK_SPLIT_PROBE_WORDS``
+    and last-``_LONG_FALLBACK_SPLIT_PROBE_WORDS`` windows overlap (or are
+    identical), searching for the end probe starting AFTER the whole
+    start-probe match (``_locate_hint_in_tokens``'s own forward-only,
+    monotonic-cursor contract) can never re-find text the start match
+    already consumed — real content confirmed this returned `""` for every
+    one of a real run's 5 short fallback spans (3-9 raw words each), not
+    just the pathological ones. Rather than re-searching for an end probe
+    at all in this case, the already-confirmed ``span_start_word`` plus the
+    real Whisper word COUNT for this exact span (``len(span_words)``,
+    already positionally aligned with ``voice_script`` words by the same
+    hint-matching contract every other mechanism in this module relies on)
+    is used directly — no second search, no token/word-index mismatch risk.
+    Longer spans (no overlap) are unaffected — same two-probe verification
+    as before, since a real end-probe match independently confirms the
+    recovered text's own end aligns with the punctuated script, which
+    matters more the longer the span is.
     """
     span_words = _words_in_ms_span(flat, start_ms, end_ms).split()
     if len(span_words) < 2:
         return ""
     start_probe = " ".join(span_words[:_LONG_FALLBACK_SPLIT_PROBE_WORDS])
-    end_probe = " ".join(span_words[-_LONG_FALLBACK_SPLIT_PROBE_WORDS:])
     start_located = _locate_hint_in_tokens(start_probe, 0, norm_tokens, token_word_idx, language)
     if start_located is None:
         return ""
     span_start_word = start_located[0]
+
+    if len(span_words) <= 2 * _LONG_FALLBACK_SPLIT_PROBE_WORDS - 1:
+        span_end_word = min(span_start_word + len(span_words), len(words))
+        return " ".join(words[span_start_word:span_end_word])
+
+    end_probe = " ".join(span_words[-_LONG_FALLBACK_SPLIT_PROBE_WORDS:])
     end_located = _locate_hint_in_tokens(
         end_probe, start_located[2], norm_tokens, token_word_idx, language,
     )
@@ -1382,6 +1406,178 @@ def _split_long_fallback_beats(
                 0, sub_start, sub_end, sub_text,
             )
             _append(new_section)
+
+    return result
+
+
+# ── Fallback-beat visual regeneration (214377ac audit finding 4) ───────────
+# `_split_long_fallback_beats()` above only fires on a fallback beat whose
+# resolved hold exceeds max_hold_ms — every OTHER fallback beat
+# (script_text_missing=True, under the hold cap) was left with whatever
+# visual_intent/flux_prompt the storyboard originally authored for wherever
+# it ORIGINALLY expected this beat to land — not where proportional
+# interpolation actually placed it. A real audited run showed this produces
+# a beat whose image depicts a different story moment than what's playing
+# (narration about the stock market, beat shows Musk and a sink).
+#
+# Gate C (code_report/214377ac_visual_storyboard_quality_optimizations.md
+# finding 4) tested whether a deterministic score could tell "fallback but
+# still fine" apart from "fallback and wrong" before spending a regeneration
+# call on every one — it could not: content-word overlap between a beat's
+# visual text and its recovered narration span put 9 of 23 real-anchored
+# (known-fine) beats at the identical maximum-mismatch score as all 5
+# known-bad fallback beats (spoken narration and Claude-authored visual
+# prose simply don't share vocabulary), and proper-noun overlap produced
+# zero signal on any of the 5 target beats at all. In the one real sample
+# tested, 5 of 5 fallback beats were genuinely bad and zero were fine, so
+# fallback status ALONE (script_text_missing=True) is treated as the
+# defect, not a proxy requiring further scoring — there is nothing left to
+# detect once no scoring signal survives contact with real data. Re-check
+# this "regenerate everything" decision after 2+ more live runs; one
+# content's worth of evidence cannot rule out some other story shape
+# producing fallback beats that are fine.
+_FALLBACK_REGEN_MIN_SPAN_WORDS = 6
+_FALLBACK_REGEN_CONTINUATION_FRAMING = (
+    "This exact narration span was originally covered by a storyboard beat "
+    "whose visual content was authored for a DIFFERENT position in the "
+    "narration — timestamp fallback later reassigned it here, so its "
+    "current image no longer depicts what is actually being said at this "
+    "moment. Generate ONE beat whose visual_intent and flux_prompt depict "
+    "exactly this narration span, and nothing outside it. Do not split it "
+    "into multiple beats."
+)
+
+
+def _regenerate_fallback_beat_visuals(
+    sections: list[dict],
+    voice_script: str,
+    whisper_transcript: list[dict],
+    *,
+    channel,
+    script_format: str,
+    visual_style: str,
+    image_style: str,
+    continuity_line: str,
+    language: str,
+    content_id: str | None = None,
+) -> list[dict]:
+    """Regenerate the visual content of every fallback beat
+    `_split_long_fallback_beats()` left untouched (see the module comment
+    above for why this fires unconditionally on fallback status, not a
+    computed mismatch score).
+
+    Only ever targets `script_text_source == "proportional_fallback_span_text"`
+    — a beat `_split_long_fallback_beats()` already split into fresh
+    sub-beats (`script_text_source == "split_fallback_span_text"`) already
+    has freshly-generated visual content and is left alone here. A strict
+    1-in-1-out pass: never creates or removes beats, so no renumbering is
+    needed (unlike the split pass above).
+
+    Two guards, both logged, neither fatal:
+    - Short-span skip (`_FALLBACK_REGEN_MIN_SPAN_WORDS`): a recovered span
+      under ~6 words is too little to ground a real visual in — regenerating
+      from almost nothing risks a WORSE, less-grounded image than the
+      beat's current (wrongly-timed, but at least coherent) one.
+    - Per-content cap (`settings.fallback_beat_visual_regen_cap`, default 5):
+      bounds worst-case paid-call cost if a pathological run produces many
+      fallback beats.
+
+    A failed or empty scoped call, or an unrecoverable span, leaves the
+    original beat completely unchanged — same fail-open contract as
+    `_split_long_fallback_beats()`.
+    """
+    if not sections:
+        return sections
+    flat = _flatten_transcript(whisper_transcript)
+    if not flat:
+        return sections
+    words, norm_tokens, token_word_idx = _build_word_token_index(voice_script, language)
+    if not words:
+        return sections
+
+    cap = max(0, int(getattr(settings, "fallback_beat_visual_regen_cap", 5)))
+    regenerated_count = 0
+    result: list[dict] = []
+
+    for section in sections:
+        if section.get("script_text_source") != "proportional_fallback_span_text":
+            result.append(section)
+            continue
+
+        beat_order = section.get("beat_order", section.get("section_order"))
+
+        if regenerated_count >= cap:
+            logger.warning(
+                "FALLBACK_REGEN_CAP_REACHED content_id=%s beat_order=%s cap=%d",
+                content_id or "unknown", beat_order, cap,
+            )
+            result.append(section)
+            continue
+
+        start_ms = int(section.get("audio_start_ms", 0))
+        end_ms = int(section.get("audio_end_ms", 0))
+        span_text = _real_punctuated_span_text(
+            start_ms, end_ms, flat, words, norm_tokens, token_word_idx, language,
+        )
+        span_word_count = len(span_text.split())
+        if span_word_count < _FALLBACK_REGEN_MIN_SPAN_WORDS:
+            logger.info(
+                "FALLBACK_REGEN_SKIPPED_SHORT_SPAN content_id=%s beat_order=%s words=%d",
+                content_id or "unknown", beat_order, span_word_count,
+            )
+            result.append(section)
+            continue
+
+        try:
+            regen_storyboard, regen_usage, _diag = generate_storyboard_batch(
+                segment_label="[FALLBACK BEAT REGEN]",
+                segment_text=span_text,
+                segment_index=1,
+                segment_count=1,
+                channel=channel,
+                script_format=script_format,
+                previous_segment_summary="",
+                target_beat_count=1,
+                visual_style=visual_style,
+                image_style=image_style,
+                continuity_line=continuity_line,
+                continuation_framing=_FALLBACK_REGEN_CONTINUATION_FRAMING,
+            )
+        except Exception as exc:
+            logger.warning(
+                "STORYBOARD_FALLBACK_BEAT_VISUAL_REGEN_FAILED content_id=%s beat_order=%s "
+                "reason=call_failed error=%s",
+                content_id or "unknown", beat_order, exc,
+            )
+            result.append(section)
+            continue
+
+        regen_beats = _normalize_beat_order(regen_storyboard.get("beats") or [])
+        if not regen_beats:
+            logger.warning(
+                "STORYBOARD_FALLBACK_BEAT_VISUAL_REGEN_FAILED content_id=%s beat_order=%s "
+                "reason=no_beats_returned",
+                content_id or "unknown", beat_order,
+            )
+            result.append(section)
+            continue
+
+        new_section = _build_beat_section(
+            {
+                **regen_beats[0],
+                "beat_order": beat_order,
+                "script_text_source": "regenerated_from_fallback_span",
+                "script_text_missing": True,
+            },
+            0, start_ms, end_ms, span_text,
+        )
+        regenerated_count += 1
+        logger.info(
+            "STORYBOARD_FALLBACK_BEAT_VISUAL_REGENERATED content_id=%s beat_order=%s "
+            "output_tokens=%s",
+            content_id or "unknown", beat_order, regen_usage.get("output_tokens", 0),
+        )
+        result.append(new_section)
 
     return result
 
@@ -2132,12 +2328,25 @@ def split_into_beats(
         max_hold_ms=_hold_cap_ms, content_id=content_id,
     )
 
+    # 214377ac audit finding 4: every fallback beat _split_long_fallback_beats()
+    # left untouched (under the hold cap, so never a split candidate) still
+    # carries visual content authored for a different narration position than
+    # where it actually landed. See _regenerate_fallback_beat_visuals()'s own
+    # docstring for why this fires on fallback status alone, not a score.
+    regenerated_result = _regenerate_fallback_beat_visuals(
+        split_result, voice_script, whisper_transcript,
+        channel=channel, script_format=script_format,
+        visual_style=visual_style, image_style=image_style,
+        continuity_line=continuity_line, language=language,
+        content_id=content_id,
+    )
+
     # Live-canary fix (prisoners/forgery counterfeiting review): guarantee
     # the LAST beat of the video — the payoff/ending image — always holds
     # long enough to register, independent of whatever intensity tier or
     # consolidation/splitting decision produced it. Must run last, after
     # every other step that could change which beat ends up terminal.
-    return _apply_terminal_beat_min_hold(split_result, content_id=content_id)
+    return _apply_terminal_beat_min_hold(regenerated_result, content_id=content_id)
 
 
 def _split_voice_script_into_segments(voice_script: str) -> list[tuple[str, str]]:
@@ -3714,8 +3923,13 @@ def _build_beat_section(beat: dict, index: int, start_ms: int, end_ms: int, scri
     # signature/date artifact can appear on any generated image regardless
     # of subject. Appended once here so it survives into every downstream
     # consumer of flux_prompt (Flux call, media validation re-check).
-    if flux_prompt_value and UNIVERSAL_NO_ARTIFACT_CLAUSE not in flux_prompt_value:
-        flux_prompt_value = f"{flux_prompt_value}, {UNIVERSAL_NO_ARTIFACT_CLAUSE}"
+    # `build_no_artifact_clause()` drops the "no logos" sub-clause only when
+    # this beat's own primary subject IS a logo (214377ac audit finding
+    # 6a) — every other beat gets the exact, byte-identical clause
+    # `UNIVERSAL_NO_ARTIFACT_CLAUSE` always produced.
+    no_artifact_clause = build_no_artifact_clause(beat, flux_prompt_value)
+    if flux_prompt_value and no_artifact_clause not in flux_prompt_value:
+        flux_prompt_value = f"{flux_prompt_value}, {no_artifact_clause}"
 
     # ── Dark-frame guard (audit G-6) ─────────────────────────────────────────
     # dark_contrast renders `contrast(140%) brightness(65%)` — on a source

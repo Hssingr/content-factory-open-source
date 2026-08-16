@@ -60,6 +60,28 @@ DEFAULT_HEIGHT = 1080
 RETRY_DELAY_SEC = 2.0
 DOWNLOAD_TIMEOUT_SEC = 20.0
 
+# Bounded transport retry for a single fal.ai request (submit + poll + image
+# download), applied inside `_call_fal()` before it ever reports failure to
+# the caller. Live-canary fix: a transient fal.ai failure (timeout, connection
+# reset, rate limit, transient 5xx) used to fall straight through to
+# `generate_beat_image()`'s 3-tier prompt cascade below — which silently
+# swaps in a hardcoded, story-blind `ENV_SAFE_PROMPTS` entry ("empty office
+# desk", "empty swimming pool", ...) instead of just retrying the SAME good
+# prompt a moment later. That produced beat images with no relation to the
+# actual narration whenever fal.ai had a transient blip. Mirrors
+# `app.agents.agent3_audio.services.tts._call_tts_with_transport_retry()`'s
+# shape (bounded attempts + short backoff) — a local, independent duplicate
+# per CLAUDE.md §7.9's precedent, since this provider's error surface
+# (`fal_client.FalClientHTTPError.status_code`) is different enough not to
+# share one helper.
+_FAL_TRANSPORT_ATTEMPTS = 3
+_FAL_TRANSPORT_BACKOFF_SEC = (2.0, 5.0)
+
+# fal.ai HTTP status codes that are account/request-level, not transport — an
+# invalid key, a forbidden request, or a malformed payload reproduces the
+# identical failure on every retry, so retrying only burns wall-clock time.
+_PERMANENT_FAL_HTTP_STATUS_CODES = {401, 403, 422}
+
 # ── Safe fallback prompts by environment (moved from flux_generator.py) ─────
 # Used as attempt 3 when the Claude-written flux_prompt and its shortened form both
 # fail. These are guaranteed-safe (no content-policy edge cases, no mood words, pure
@@ -137,6 +159,27 @@ def _is_content_policy_violation(exc: Exception) -> bool:
         "partner_validation_failed",
         "material flagged by a content checker",
     ))
+
+
+def _is_permanent_fal_error(exc: Exception) -> bool:
+    """True for a fal.ai error that cannot succeed on retry — an
+    account/request-level rejection (invalid key, forbidden, malformed
+    payload), not a transient network/server hiccup. Distinct from
+    ``_is_content_policy_violation()``, which is also non-retryable but is
+    handled separately (it changes which prompt tier the caller uses next,
+    rather than just giving up on this fal.ai call).
+
+    Looks up ``FalClientHTTPError`` via ``getattr`` rather than a hard
+    attribute reference: `tests/conftest.py` stubs `sys.modules["fal_client"]`
+    with a bare `SimpleNamespace` (no `FalClientHTTPError` attribute) so this
+    suite never needs the real SDK installed, and a defensive lookup here
+    means this function degrades to "not permanent" (transient, retried)
+    rather than raising `AttributeError` when that class isn't present.
+    """
+    http_error_type = getattr(fal_client, "FalClientHTTPError", None)
+    if http_error_type is not None and isinstance(exc, http_error_type):
+        return exc.status_code in _PERMANENT_FAL_HTTP_STATUS_CODES
+    return False
 
 
 def build_fal_payload(
@@ -338,8 +381,21 @@ def _call_fal(
     fal.ai and produces a distinct cache key so it can never collide with a
     landscape cache entry for the same prompt text.
 
-    Returns local path relative to media_path on success, None on any API/network error.
-    Does NOT retry — callers implement the cascade retry strategy.
+    Returns local path relative to media_path on success, None on a
+    non-retryable failure (permanent provider error, or transport retries
+    exhausted — see ``_FAL_TRANSPORT_ATTEMPTS``).
+
+    Retries a bounded number of times, with backoff, on a transient
+    transport failure (timeout, connection reset, transient 5xx) — the SAME
+    prompt/model/size, never a different one. A confirmed content-policy
+    violation raises immediately (never retried — the identical prompt
+    would be rejected identically). A permanent provider error (invalid key,
+    forbidden, malformed payload) also returns immediately without
+    retrying. Callers (`generate_beat_image()`'s prompt cascade) only ever
+    see a `None` return once every transport retry for THIS prompt tier has
+    already been exhausted — a transient fal.ai blip must never masquerade
+    as "this prompt doesn't work" and trigger a downgrade to a generic,
+    story-blind fallback prompt.
     """
     caps = MODEL_CAPABILITIES[model_key]
     cache_material = build_cache_key_material(
@@ -353,54 +409,89 @@ def _call_fal(
     if local_path.exists():
         return str(local_path.relative_to(media_path))
 
-    client = fal_client.SyncClient(key=settings.fal_key)
-    try:
-        prepared_references: tuple[str, ...] = tuple(
-            reference
-            if reference.startswith(("http://", "https://", "data:"))
-            else client.upload_file(str(media_path / reference))
-            for reference in reference_image_urls
-        )
-        payload = build_fal_payload(
-            model_key, prompt, width=width, height=height,
-            reference_image_urls=prepared_references,
-        )
-        logger.debug(
-            "FAL_IMAGE_REQUEST_PREPARED model=%s endpoint=%s payload_keys=%s",
-            model_key, caps["endpoint"], sorted(payload.keys()),
-        )
-        handle = client.submit(
-            caps["endpoint"],
-            arguments=payload,
-            # Do not let fal re-run a failed worker behind our own explicit
-            # prompt fallback policy.
-            headers={"X-Fal-No-Retry": "1"},
-        )
-        logger.info(
-            "FAL_IMAGE_SUBMITTED model=%s endpoint=%s request_id=%s",
-            model_key, caps["endpoint"], handle.request_id,
-        )
-        result = handle.get()
-        images = result.get("images") or []
-        if not images or not images[0].get("url"):
-            return None
-        img_resp = httpx.get(images[0]["url"], timeout=DOWNLOAD_TIMEOUT_SEC, follow_redirects=True)
-        img_resp.raise_for_status()
-        local_path.write_bytes(img_resp.content)
-        local_path_str = str(local_path.relative_to(media_path))
-        logger.info(
-            "FAL_IMAGE_GENERATED model=%s endpoint=%s media_url=%s",
-            model_key, caps["endpoint"], local_path_str,
-        )
-        return local_path_str
-    except (fal_client.FalClientError, httpx.HTTPStatusError, Exception) as exc:
-        logger.error(
-            "FAL_IMAGE_FAILED model=%s endpoint=%s exception_type=%s exception_message=%s",
-            model_key, caps["endpoint"], type(exc).__name__, str(exc),
-        )
-        if _is_content_policy_violation(exc):
-            raise ImageContentPolicyViolation(str(exc)) from exc
-        return None
+    for attempt in range(1, _FAL_TRANSPORT_ATTEMPTS + 1):
+        client = fal_client.SyncClient(key=settings.fal_key)
+        try:
+            prepared_references: tuple[str, ...] = tuple(
+                reference
+                if reference.startswith(("http://", "https://", "data:"))
+                else client.upload_file(str(media_path / reference))
+                for reference in reference_image_urls
+            )
+            payload = build_fal_payload(
+                model_key, prompt, width=width, height=height,
+                reference_image_urls=prepared_references,
+            )
+            logger.debug(
+                "FAL_IMAGE_REQUEST_PREPARED model=%s endpoint=%s payload_keys=%s",
+                model_key, caps["endpoint"], sorted(payload.keys()),
+            )
+            handle = client.submit(
+                caps["endpoint"],
+                arguments=payload,
+                # Do not let fal re-run a failed worker behind our own explicit
+                # prompt fallback policy.
+                headers={"X-Fal-No-Retry": "1"},
+            )
+            logger.info(
+                "FAL_IMAGE_SUBMITTED model=%s endpoint=%s request_id=%s",
+                model_key, caps["endpoint"], handle.request_id,
+            )
+            result = handle.get()
+            images = result.get("images") or []
+            if not images or not images[0].get("url"):
+                # Not a transport failure (the request succeeded) — retrying
+                # the identical prompt/payload against the identical
+                # safety-filtered result would not help. Let the caller's
+                # cascade decide what to do next.
+                logger.error(
+                    "FAL_IMAGE_FAILED model=%s endpoint=%s reason=no_image_returned",
+                    model_key, caps["endpoint"],
+                )
+                return None
+            img_resp = httpx.get(images[0]["url"], timeout=DOWNLOAD_TIMEOUT_SEC, follow_redirects=True)
+            img_resp.raise_for_status()
+            local_path.write_bytes(img_resp.content)
+            local_path_str = str(local_path.relative_to(media_path))
+            logger.info(
+                "FAL_IMAGE_GENERATED model=%s endpoint=%s media_url=%s",
+                model_key, caps["endpoint"], local_path_str,
+            )
+            return local_path_str
+        except Exception as exc:
+            if _is_content_policy_violation(exc):
+                logger.error(
+                    "FAL_IMAGE_FAILED model=%s endpoint=%s exception_type=%s "
+                    "exception_message=%s — content policy violation, not retrying",
+                    model_key, caps["endpoint"], type(exc).__name__, str(exc),
+                )
+                raise ImageContentPolicyViolation(str(exc)) from exc
+            if _is_permanent_fal_error(exc):
+                logger.error(
+                    "FAL_IMAGE_FAILED model=%s endpoint=%s exception_type=%s "
+                    "exception_message=%s — permanent provider error, not retrying",
+                    model_key, caps["endpoint"], type(exc).__name__, str(exc),
+                )
+                return None
+            if attempt == _FAL_TRANSPORT_ATTEMPTS:
+                logger.error(
+                    "FAL_IMAGE_FAILED model=%s endpoint=%s exception_type=%s "
+                    "exception_message=%s — transport retries exhausted (%d/%d)",
+                    model_key, caps["endpoint"], type(exc).__name__, str(exc),
+                    attempt, _FAL_TRANSPORT_ATTEMPTS,
+                )
+                return None
+            wait = _FAL_TRANSPORT_BACKOFF_SEC[
+                min(attempt - 1, len(_FAL_TRANSPORT_BACKOFF_SEC) - 1)
+            ]
+            logger.warning(
+                "FAL_IMAGE_TRANSPORT_RETRY model=%s endpoint=%s attempt=%d/%d "
+                "exception_type=%s exception_message=%s — retrying in %.0fs",
+                model_key, caps["endpoint"], attempt, _FAL_TRANSPORT_ATTEMPTS,
+                type(exc).__name__, str(exc), wait,
+            )
+            time.sleep(wait)
+    return None  # pragma: no cover — unreachable
 
 
 def generate_beat_image(
@@ -422,15 +513,19 @@ def generate_beat_image(
     call site, but nothing in this function is beat-specific: it takes a
     prompt string and has no beat-object coupling) via a 3-tier cascade.
 
-    Cascade strategy (None is returned only on hard API/auth failure, never on
-    prompt issues):
+    Cascade strategy — each tier is only ever reached after `_call_fal()`
+    has already exhausted its own bounded transport retry for the PREVIOUS
+    tier's prompt (`_FAL_TRANSPORT_ATTEMPTS`, with backoff) — a transient
+    fal.ai failure (timeout, connection reset, transient 5xx) is retried on
+    the SAME prompt and never causes a downgrade to a different one:
       Attempt 1 — full Claude-written flux_prompt.
       Attempt 2 — first 40 words of flux_prompt (simplified; avoids edge cases).
       Attempt 3 — hardcoded safe fallback from ENV_SAFE_PROMPTS[environment].
-    ``None`` is returned only when FAL_KEY is missing or all three prompts fail
-    with a hard network/auth error — callers then run their own fallback
-    (e.g. Agent 4's neighbour-reuse, or Agent 6's non-fatal degrade), never a
-    text card.
+    ``None`` is returned only when FAL_KEY is missing, or every prompt tier's
+    own transport retries are exhausted, or a permanent provider error
+    (invalid key, forbidden, malformed payload) is hit — callers then run
+    their own fallback (e.g. Agent 4's neighbour-reuse, or Agent 6's
+    non-fatal degrade), never a text card.
 
     Args:
         flux_prompt:  Rich image generation prompt (written by Claude).

@@ -7,7 +7,13 @@ from app.services.script_checks import split_sentences
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "6.1"  # v6.1: explicit hook_character_name lets the hook image use the
+PROMPT_VERSION = "6.2"  # v6.2: signature_accessory must be a general, recurring item —
+                        #        never an object tied to one narrated event (214377ac audit
+                        #        finding 2, a real run set Elon Musk's accessory to "white
+                        #        porcelain sink", the exact one-time hook prop, contaminating
+                        #        every unrelated Elon beat). Empty string is now a valid
+                        #        answer; the field is no longer required/non-empty in schema.
+                        # v6.1: explicit hook_character_name lets the hook image use the
                         #        canonical identity even when narration initially says
                         #        "a man"/"a woman" instead of repeating the proper name.
                         # v6.0: live-canary fix (prisoners/forgery counterfeiting review) —
@@ -561,8 +567,14 @@ Rules:
   For each, fill EVERY structured appearance field: name as used in the story;
   apparent_age_band; build; hair_color; hair_length; hair_style; facial_hair
   (use "none" when clean-shaven); distinguishing_facial_features; clothing_garment;
-  clothing_colors; and one signature_accessory (use a period-appropriate ordinary
-  item, never omit the field). Ground every detail in what the story
+  clothing_colors; and one signature_accessory — a general, recurring item this
+  character would plausibly carry or wear in ANY scene (a piece of jewelry, an
+  everyday carried object, a distinctive garment detail), period-appropriate
+  where relevant. It must NEVER be an object that only appears in one specific
+  narrated event or action — a prop tied to a single scene is not a persistent
+  physical identity feature. If no such general, recurring item is supported by
+  the story, return an empty string rather than inventing one just to fill the
+  field. Ground every other detail in what the story
   states, or what is plausible for its setting/era where the story is silent — never
   invent a detail that contradicts the story. This locks each character's visual
   identity so every generated image depicts them consistently. Maximum 5 characters.
@@ -615,12 +627,16 @@ _STORY_BLUEPRINT_SCHEMA: dict = {
                     "distinguishing_facial_features": {"type": "string", "minLength": 1},
                     "clothing_garment":               {"type": "string", "minLength": 1},
                     "clothing_colors":                {"type": "string", "minLength": 1},
-                    "signature_accessory":             {"type": "string", "minLength": 1},
+                    # No minLength: an empty string is a valid, common answer
+                    # (214377ac audit finding 2) — a one-time story prop must
+                    # never be forced into this field just to satisfy a
+                    # non-empty constraint.
+                    "signature_accessory":             {"type": "string"},
                 },
                 "required": [
                     "name", "apparent_age_band", "build", "hair_color", "hair_length",
                     "hair_style", "facial_hair", "distinguishing_facial_features",
-                    "clothing_garment", "clothing_colors", "signature_accessory"
+                    "clothing_garment", "clothing_colors"
                 ],
                 "additionalProperties": False,
             },

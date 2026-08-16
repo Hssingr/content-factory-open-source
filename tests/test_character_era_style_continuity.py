@@ -73,12 +73,19 @@ class BlueprintSchemaGainedFieldsTest(unittest.TestCase):
         entry_schema = agent2_system_prompt._STORY_BLUEPRINT_SCHEMA["properties"][
             "character_descriptors"
         ]["items"]
+        # signature_accessory is intentionally NOT required (214377ac audit
+        # finding 2) — an empty string is a valid answer for a character
+        # with no general, recurring accessory, so it must not be forced.
         self.assertEqual(
             set(entry_schema["required"]), {
                 "name", "apparent_age_band", "build", "hair_color", "hair_length",
                 "hair_style", "facial_hair", "distinguishing_facial_features",
-                "clothing_garment", "clothing_colors", "signature_accessory",
+                "clothing_garment", "clothing_colors",
             },
+        )
+        self.assertNotIn("signature_accessory", entry_schema["required"])
+        self.assertNotIn(
+            "minLength", entry_schema["properties"]["signature_accessory"],
         )
         self.assertEqual(
             agent2_system_prompt._STORY_BLUEPRINT_SCHEMA["properties"][

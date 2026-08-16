@@ -124,7 +124,7 @@ _VISUAL_MONOTONY_SLIDESHOW_THRESHOLD = 2
 
 # Checks counted toward the VISUAL_REPEAT_RATE diagnostic.
 _REPEAT_CHECK_NAMES: frozenset[str] = frozenset({
-    "motif_repetition_in_window", "near_duplicate_beat",
+    "motif_repetition_in_window", "near_duplicate_beat", "prop_family_repetition",
 })
 
 # ── Flux prompt text-quality thresholds ────────────────────────────────────────
@@ -496,6 +496,12 @@ def validate_storyboard(
     # Checks 17/18 (reuse_clustering / excessive_reuse_ratio) retired — see
     # the note above StoryboardIssue (audit §3.1: no physical reuse exists).
 
+    # ── MAJOR check 23: flux_prompt self-contradiction ──────────────────────
+    issues.extend(_find_prompt_contradiction_issues(beats))
+
+    # ── MINOR check 24: recurring prop family across the whole beat set ─────
+    issues.extend(_find_prop_family_repetition_issues(beats))
+
     if issues:
         majors = [iss for iss in issues if iss["severity"] == "MAJOR"]
         minors = [iss for iss in issues if iss["severity"] == "MINOR"]
@@ -836,6 +842,100 @@ def _find_slideshow_risk_issues(beats: list[dict]) -> list[StoryboardIssue]:
     return issues
 
 
+# ── MINOR check 24: recurring prop family across the WHOLE beat set ────────
+# Checks 9-11 (motif_repetition_in_window, near_duplicate_beat,
+# ai_slideshow_risk) all operate on a bounded sliding window or exact
+# environment+motif+effect field equality — none of them can see the same
+# concrete physical object recurring many beats apart under different
+# environment/motif/effect combinations. A real audited run showed a sink
+# recurring at beats 0, 13, and 23 (23 beats apart, different environments
+# each time) with no existing check able to flag it — see
+# code_report/214377ac_visual_storyboard_quality_optimizations.md finding 5.
+# Deterministic keyword table, no AI call — same accepted false-positive/
+# negative tradeoff as every other keyword check in this file. Telemetry
+# only (Elimination Mandate D1.5).
+_PROP_FAMILY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "sink": ("sink", "sinks"),
+    "phone": ("phone", "phones", "smartphone", "smartphones"),
+    "office_desk": ("desk", "desks", "cubicle", "cubicles", "boardroom"),
+    "financial_graph": ("graph", "graphs", "chart", "charts", "stock ticker", "price chart"),
+    "computer_screen": ("screen", "screens", "monitor", "monitors", "laptop", "laptops"),
+    "document": ("document", "documents", "paperwork", "file folder"),
+}
+_PROP_FAMILY_FIELDS: tuple[str, ...] = ("flux_prompt", "visual_intent")
+_PROP_FAMILY_CALLBACK_MARKERS: tuple[str, ...] = (
+    "again", "still", "once more", "years later", "months later", "days later",
+    "back at", "back in", "returns to", "return to", "the same",
+)
+_PROP_FAMILY_CALLBACK_FIELDS: tuple[str, ...] = ("visual_intent", "script_text")
+_PROP_FAMILY_MIN_OCCURRENCES = 3
+_PROP_FAMILY_ADJACENCY_BEATS = 1
+
+
+def _prop_family_matches(beat: dict) -> set[str]:
+    haystack = " ".join(
+        str(beat.get(field, "") or "") for field in _PROP_FAMILY_FIELDS
+    ).lower()
+    return {
+        family for family, keywords in _PROP_FAMILY_KEYWORDS.items()
+        if any(re.search(rf"\b{re.escape(kw)}\b", haystack) for kw in keywords)
+    }
+
+
+def _has_callback_marker(beat: dict) -> bool:
+    haystack = " ".join(
+        str(beat.get(field, "") or "") for field in _PROP_FAMILY_CALLBACK_FIELDS
+    ).lower()
+    return any(marker in haystack for marker in _PROP_FAMILY_CALLBACK_MARKERS)
+
+
+def _find_prop_family_repetition_issues(beats: list[dict]) -> list[StoryboardIssue]:
+    """Flag a concrete physical-object family (sink, phone, desk, graph, ...)
+    recurring `_PROP_FAMILY_MIN_OCCURRENCES`+ times across the WHOLE beat set
+    with no adjacent callback-marker language on the 3rd+ occurrence — the
+    same visual idea repeated rather than an intentional, narration-signposted
+    callback. At most one issue per family (not one per occurrence).
+    """
+    occurrences: dict[str, list[int]] = {}
+    for idx, beat in enumerate(beats):
+        for family in _prop_family_matches(beat):
+            occurrences.setdefault(family, []).append(idx)
+
+    issues: list[StoryboardIssue] = []
+    for family, indices in occurrences.items():
+        if len(indices) < _PROP_FAMILY_MIN_OCCURRENCES:
+            continue
+        # The first two occurrences establish the recurring subject; only a
+        # 3rd-or-later occurrence with no nearby callback language is flagged.
+        unexplained = [
+            idx for pos, idx in enumerate(indices)
+            if pos >= 2 and not any(
+                _has_callback_marker(beats[j])
+                for j in range(
+                    max(0, idx - _PROP_FAMILY_ADJACENCY_BEATS),
+                    min(len(beats), idx + _PROP_FAMILY_ADJACENCY_BEATS + 1),
+                )
+            )
+        ]
+        if not unexplained:
+            continue
+        beat_orders = [beats[i].get("beat_order", i) for i in indices]
+        issues.append(StoryboardIssue(
+            severity="MINOR",
+            beat_order=beats[indices[0]].get("beat_order", indices[0]),
+            check="prop_family_repetition",
+            description=(
+                f"prop family '{family}' recurs at beat_order={beat_orders} "
+                f"({len(indices)} occurrences) with no adjacent callback "
+                "language on the later occurrence(s) — likely the same "
+                "visual idea repeated rather than an intentional callback. "
+                "Vary the recurring subject or make the callback explicit "
+                "in the narration/visual_intent."
+            ),
+        ))
+    return issues
+
+
 def _find_flux_prompt_quality_issues(beats: list[dict]) -> list[StoryboardIssue]:
     """Flag flux_generated beats whose `flux_prompt` is weak text: missing a
     concrete subject, never establishing its stated environment, or mostly
@@ -1034,6 +1134,174 @@ def composition_slot_variation(occurrence: int) -> str:
     return _COMPOSITION_ROTATION[occurrence % len(_COMPOSITION_ROTATION)]
 
 
+_COMPOSITION_FRAMING_TERMS: frozenset[str] = frozenset(
+    term.casefold() for term in (*_COMPOSITION_DISTANCES, *_COMPOSITION_ANGLES)
+)
+
+
+def _strip_existing_framing_clause(prompt: str) -> str:
+    """Remove any existing composition distance/angle clause from ``prompt``.
+
+    Shared by every append-only composition-variation repair
+    (`repair_duplicate_flux_prompts()` below, and
+    `flux_generator._append_composition_variation()`) so appending a fresh
+    variation can never produce a prompt stating two conflicting framings
+    (e.g. "...wide shot framing... close-up framing.") — the exact
+    `prompt_contradiction` (check 23) shape a real audited run shipped.
+    Matches the same ``_COMPOSITION_DISTANCES``/``_COMPOSITION_ANGLES``
+    vocabulary ``composition_slot_variation()`` itself draws from — never a
+    second list. Comma-delimited, case-insensitive, tolerant of a trailing
+    period on the last chunk.
+    """
+    chunks = [chunk.strip() for chunk in str(prompt or "").split(",")]
+    kept = [
+        chunk for chunk in chunks
+        if chunk.rstrip(". ").casefold() not in _COMPOSITION_FRAMING_TERMS
+    ]
+    return ", ".join(chunk for chunk in kept if chunk)
+
+
+# ── MAJOR check 23: flux_prompt self-contradiction ─────────────────────────
+# A prompt-construction bug can produce a flux_prompt that asks for two
+# mutually exclusive things at once — e.g. a duplicate-prompt repair (below)
+# appending a second, conflicting composition-distance/angle clause onto a
+# prompt that already states one, or `UNIVERSAL_NO_ARTIFACT_CLAUSE`
+# (flux_generator.py) negating a subject the SAME prompt asks for (a beat
+# whose intended subject IS a logo, plus the universal "no logos" clause).
+# Telemetry only (Elimination Mandate D1.5) — this check exists to make a
+# construction bug visible on the next live run, not to gate or retry. See
+# code_report/214377ac_visual_storyboard_quality_optimizations.md finding 6.
+_CONTRADICTION_NEGATABLE_WORDS: tuple[str, ...] = ("logo", "watermark", "signature")
+_CONTRADICTION_WORD_PATTERN_CACHE: dict[str, "re.Pattern[str]"] = {}
+
+# Words/phrases whose LOGO mentions count as a genuine request for a logo to
+# be visible — shared by check 23 (contradiction detection) and the
+# UNIVERSAL_NO_ARTIFACT_CLAUSE logo gate (flux_generator.build_no_artifact_clause()
+# / _is_primary_subject_logo()) via has_positive_word_mention() below, so
+# both use one identical negation-awareness rule (214377ac audit finding 6a).
+LOGO_MENTION_WORDS: tuple[str, ...] = ("logo", "brand mark", "emblem")
+
+# Suffix negation: "{word}-free", "{word} removed", "{word} erased",
+# "{word} absent", "{word} hidden" — a negation that comes AFTER the word,
+# unlike "no {word}"/"without {word}" (checked by _is_negated_mention below).
+_SUFFIX_NEGATION_RE = re.compile(
+    r"^[\s-]*(?:free|removed|erased|absent|hidden)\b", re.IGNORECASE
+)
+
+
+def _contradiction_word_pattern(word: str) -> "re.Pattern[str]":
+    pattern = _CONTRADICTION_WORD_PATTERN_CACHE.get(word)
+    if pattern is None:
+        pattern = re.compile(rf"\b{re.escape(word)}s?\b")
+        _CONTRADICTION_WORD_PATTERN_CACHE[word] = pattern
+    return pattern
+
+
+def _is_negated_mention(lowered_prefix: str, lowered_suffix: str = "") -> bool:
+    """True when a match is negated — either a "no <word...>"/"without
+    <word...>" clause immediately before it (allows up to two intervening
+    adjectives, e.g. "no visible logos"), or a "-free"/"removed"/"erased"/
+    "absent"/"hidden" negation immediately after it (e.g. "logo-free",
+    "logos removed").
+    """
+    if re.search(r"\b(?:no|without)(?:\s+\w+){0,2}\s*$", lowered_prefix):
+        return True
+    return bool(_SUFFIX_NEGATION_RE.match(lowered_suffix))
+
+
+def _find_word_mentions(lowered_prompt: str, word: str) -> list[tuple[bool, "re.Match[str]"]]:
+    """Return ``(is_positive, match)`` for every occurrence of ``word``
+    (plural-tolerant) in ``lowered_prompt``. ``is_positive`` is False when
+    the mention is negated by prefix ("no"/"without") or suffix
+    ("-free"/"removed"/"erased"/"absent"/"hidden")."""
+    pattern = _contradiction_word_pattern(word)
+    return [
+        (
+            not _is_negated_mention(lowered_prompt[:m.start()], lowered_prompt[m.end():]),
+            m,
+        )
+        for m in pattern.finditer(lowered_prompt)
+    ]
+
+
+def has_positive_word_mention(prompt: str, word: str) -> bool:
+    """True when ``prompt`` contains at least one genuine, non-negated
+    mention of ``word`` (plural-tolerant, word-boundary matched).
+
+    Shared by check 23 (``_find_prompt_contradiction_issues``, below) and
+    the logo-subject gate (``flux_generator.build_no_artifact_clause()`` /
+    ``_is_primary_subject_logo()``) — both use this identical negation-aware
+    rule so they can never disagree about what counts as "the prompt is
+    really asking for this." See ``LOGO_MENTION_WORDS`` above and
+    code_report/214377ac_visual_storyboard_quality_optimizations.md finding 6a.
+    """
+    lowered = str(prompt or "").lower()
+    return any(is_positive for is_positive, _m in _find_word_mentions(lowered, word))
+
+
+def _find_prompt_contradiction_issues(beats: list[dict]) -> list[StoryboardIssue]:
+    """Flag a flux_prompt that contradicts itself: more than one composition
+    distance/angle clause in one prompt, or a "no {word}"/"without {word}"
+    negation whose own word also appears as a positive (non-negated) mention
+    in the same prompt.
+    """
+    issues: list[StoryboardIssue] = []
+    for beat in beats:
+        prompt = str(beat.get("flux_prompt", "") or "")
+        if not prompt:
+            continue
+        order = beat.get("beat_order", 0)
+        lowered = prompt.lower()
+
+        distance_hits = sorted({d for d in _COMPOSITION_DISTANCES if d in lowered})
+        if len(distance_hits) > 1:
+            issues.append(StoryboardIssue(
+                severity="MAJOR",
+                beat_order=order,
+                check="prompt_contradiction",
+                description=(
+                    f"flux_prompt for beat_order={order} states more than one "
+                    f"conflicting shot distance: {distance_hits}. A duplicate-"
+                    "prompt repair likely appended a variation without "
+                    f"removing the original. prompt={prompt[:160]!r}"
+                ),
+            ))
+        angle_hits = sorted({a for a in _COMPOSITION_ANGLES if a in lowered})
+        if len(angle_hits) > 1:
+            issues.append(StoryboardIssue(
+                severity="MAJOR",
+                beat_order=order,
+                check="prompt_contradiction",
+                description=(
+                    f"flux_prompt for beat_order={order} states more than one "
+                    f"conflicting camera angle: {angle_hits}. A duplicate-"
+                    "prompt repair likely appended a variation without "
+                    f"removing the original. prompt={prompt[:160]!r}"
+                ),
+            ))
+
+        for word in _CONTRADICTION_NEGATABLE_WORDS:
+            mentions = _find_word_mentions(lowered, word)
+            if len(mentions) < 2:
+                continue
+            negated = any(not is_positive for is_positive, _m in mentions)
+            positive = any(is_positive for is_positive, _m in mentions)
+            if negated and positive:
+                issues.append(StoryboardIssue(
+                    severity="MAJOR",
+                    beat_order=order,
+                    check="prompt_contradiction",
+                    description=(
+                        f"flux_prompt for beat_order={order} both requests and "
+                        f"forbids '{word}' — a negation clause and a positive "
+                        f"mention of '{word}' both appear in the same prompt. "
+                        f"prompt={prompt[:160]!r}"
+                    ),
+                ))
+
+    return issues
+
+
 def find_duplicate_prompt_beat_orders(
     beats: list[dict],
     issues: list[StoryboardIssue] | None = None,
@@ -1109,7 +1377,9 @@ def repair_duplicate_flux_prompts(
         variation = composition_slot_variation(occurrence)
         occurrence += 1
 
-        original_prompt = str(beat.get("flux_prompt", "") or "").rstrip(". ")
+        original_prompt = _strip_existing_framing_clause(
+            str(beat.get("flux_prompt", "") or "").rstrip(". ")
+        )
         beat["flux_prompt"] = f"{original_prompt}, {variation}." if original_prompt else f"{variation}."
         repairs.append({"beat_order": order, "check": check, "variation": variation})
 
@@ -1142,7 +1412,10 @@ def force_split_group_composition_variation(
 
     Same append-only, deterministic, no-AI-call contract as
     ``repair_duplicate_flux_prompts()`` — reuses its ``composition_slot_variation()``
-    rotation so both mechanisms draw from one stable table.
+    rotation so both mechanisms draw from one stable table, and its
+    ``_strip_existing_framing_clause()`` call so this function cannot leave
+    two conflicting framing clauses in one prompt either (214377ac audit
+    finding 6b — this call site had the identical blind-append bug).
 
     Args:
         beats: Full beat list, in beat_order sequence.
@@ -1186,7 +1459,9 @@ def force_split_group_composition_variation(
 
             variation = composition_slot_variation(occurrence)
             occurrence += 1
-            original_prompt = str(beat.get("flux_prompt", "") or "").rstrip(". ")
+            original_prompt = _strip_existing_framing_clause(
+                str(beat.get("flux_prompt", "") or "").rstrip(". ")
+            )
             beat["flux_prompt"] = f"{original_prompt}, {variation}." if original_prompt else f"{variation}."
             repairs.append({
                 "beat_order": order, "check": "split_group_composition", "variation": variation,

@@ -1071,6 +1071,48 @@ uses the shared HIGH → DEFAULT → CHEAP bindings and honors
 which reads beat fields (`beat_intensity`, `visual_category`, `script_text`)
 a standalone thumbnail has no equivalent for.
 
+**`_call_fal()` bounded transport retry (live-canary fix):** a transient
+fal.ai failure (timeout, connection reset, transient 5xx) used to fall
+straight through to `generate_beat_image()`'s 3-tier prompt cascade — which
+treated ANY failure identically to "this prompt doesn't work" and, after
+just two single-shot attempts (`_call_fal()` itself never retried — "Does
+NOT retry — callers implement the cascade retry strategy" was the prior
+docstring), silently substituted a hardcoded, story-blind
+`ENV_SAFE_PROMPTS[environment]` entry ("empty office desk", "empty swimming
+pool", "empty city street corner", ...) with no relation to the beat's
+actual narration. A transient blip that cleared up a few seconds later would
+land on that generic prompt and ship an out-of-scope image, silently
+accepted as a normal beat image. `_call_fal()` now retries the SAME prompt
+up to `_FAL_TRANSPORT_ATTEMPTS` (3) times with backoff
+(`_FAL_TRANSPORT_BACKOFF_SEC`, `(2.0, 5.0)`) before ever reporting failure to
+the caller — mirroring
+`app.agents.agent3_audio.services.tts._call_tts_with_transport_retry()`'s
+shape (a local, independent duplicate per this section's own "one fal.ai
+integration point" rule and the §7.9 precedent — this provider's error
+surface, `fal_client.FalClientHTTPError.status_code`, is different enough
+not to share one helper). `_is_permanent_fal_error()` classifies an
+account/request-level HTTP status (401/403/422 —
+`_PERMANENT_FAL_HTTP_STATUS_CODES`) as non-retryable and returns `None`
+immediately (retrying an invalid key or a malformed payload can never
+succeed); it looks up `fal_client.FalClientHTTPError` via `getattr()` rather
+than a hard attribute reference, since `tests/conftest.py` stubs
+`sys.modules["fal_client"]` with a bare `SimpleNamespace` and a missing type
+must degrade to "not permanent" (retried), never raise `AttributeError`. A
+confirmed content-policy violation (`_is_content_policy_violation()`) still
+raises `ImageContentPolicyViolation` immediately with no retry — identical
+prior behavior, unaffected by this change; only a genuinely transient
+transport failure is now retried on the original prompt before the cascade
+is ever allowed to downgrade to a different tier. `generate_beat_image()`'s
+3-tier cascade itself (full → shortened → `ENV_SAFE_PROMPTS`) is unchanged —
+each tier is simply reached later now, only after its own transport retry
+budget is genuinely exhausted. Runtime proof:
+`tests/test_flux_transport_retry.py` (transient failure recovers on the same
+prompt without ever reaching a different tier; a permanent HTTP status
+returns immediately with zero retries; a content-policy violation still
+raises immediately with zero retries; the `getattr()` degrade-safe path) and
+`tests/test_flux_failure_logging.py` (updated for the new retry-then-fail
+log sequence).
+
 Rules:
 
 - Pure/generic like the rest of §7 — no agent-specific orchestration lives
@@ -1083,6 +1125,11 @@ Rules:
   logic in that agent's own service (as Agent 6's `_resolve_model_key()`
   and Agent 4's `image_router.py` both already do), never duplicate the
   fal.ai call itself.
+- Do not let a transient transport failure trigger a prompt-tier downgrade
+  — `_call_fal()`'s own bounded retry must exhaust first. If a future change
+  needs a different retry budget, tune `_FAL_TRANSPORT_ATTEMPTS`/
+  `_FAL_TRANSPORT_BACKOFF_SEC` here, never re-add retry logic at the cascade
+  level in `generate_beat_image()`.
 
 ### 7.9 Shared ElevenLabs Audio-Design Client (Phases 1-9, `code_report/elevenlabs_audio_design_roadmap.md`)
 
@@ -7037,6 +7084,8 @@ Checks (current full inventory):
 | 20 | `dark_contrast_unlit_prompt` — a beat uses `color_grade="dark_contrast"` while its `flux_prompt` names no bright light source (`has_bright_lighting_evidence()`); defense-in-depth only — `_build_beat_section()` already downgrades such beats to `desaturated` in place (`DARK_CONTRAST_GRADE_DOWNGRADED`), so this fires only on beats that bypassed beat building (audit G-6) | MINOR |
 | 21 | `document_saturation` — document-ish beats (`motif="document"` or `visual_type="document"`) exceed 15% globally or more than 2 in any 10-beat window (roadmap 2.3 / audit G-2) | MAJOR |
 | 22 | `visual_monotony` — aggregate MAJOR finding when `consecutive_same_environment` findings exceed 10, `ai_slideshow_risk` findings exceed 2, or `document_saturation` fires (roadmap 2.5 / audit G-5.2); telemetry only, per D1.5 below — no longer a retry trigger | MAJOR |
+| 23 | `prompt_contradiction` — `flux_prompt` states more than one composition distance/angle clause, or a `"no {word}"` negation whose own word (`logo`/`watermark`/`signature`) also appears as a positive mention in the same prompt (214377ac audit finding 6, defense-in-depth behind the 6a/6b construction fixes) | MAJOR |
+| 24 | `prop_family_repetition` — a concrete physical-object family (sink, phone, desk, financial graph, computer screen, document) recurs 3+ times across the WHOLE beat set (no window) with no adjacent callback-marker language on the 3rd+ occurrence (214377ac audit finding 5 — catches repetition the windowed/exact-match checks above cannot see) | MINOR |
 
 Checks 12–16 validate `flux_prompt` *text quality* (subject/environment/
 information clarity, exact/near duplication) — distinct from check 4, which
@@ -7057,6 +7106,17 @@ MINOR diagnostics, then emits one aggregate MAJOR `visual_monotony` finding
 when `consecutive_same_environment` findings exceed 10, `ai_slideshow_risk`
 findings exceed 2, or `document_saturation` fires. All checks live in the
 same function; none is a second validator.
+
+Checks 23-24 (214377ac audit, `code_report/214377ac_visual_storyboard_quality_optimizations.md`)
+are the first Step 1 (telemetry-first) landings from that optimization plan
+— both are pure additions with no change to any existing check's behavior.
+Check 23 exists to make a prompt-construction bug visible (a duplicate-prompt
+repair appending a conflicting framing clause instead of replacing one; the
+universal no-artifact clause negating a beat's own intended logo subject) —
+it does not itself fix either construction bug, which are separate,
+not-yet-landed steps of the same plan (6b/6a). Check 24 is a whole-beat-set
+scan (`_PROP_FAMILY_KEYWORDS`, extend the table, never fork a second one) —
+it counts toward `VISUAL_REPEAT_RATE` alongside checks 9 and 10.
 
 Rules:
 
@@ -11052,6 +11112,7 @@ CHILD_SHORT_PROMPT_INHERITANCE_STATS
 STANDALONE_SHORT_RENDER
 STANDALONE_SHORT_RENDER_DONE
 PRE_RENDER_ASSET_AUDIT
+FAL_IMAGE_TRANSPORT_RETRY
 BEAT_IMAGE_HARD_RETRY
 BEAT_IMAGE_NEIGHBOR_REUSED
 BEAT_IMAGE_DEFECT
@@ -11110,6 +11171,13 @@ AUDIO_DESIGN_SFX_CUE_STORY_SPECIFIC
 STORYBOARD_LONG_FALLBACK_BEAT_FLAGGED
 STORYBOARD_LONG_FALLBACK_BEAT_SPLIT
 STORYBOARD_LONG_FALLBACK_BEAT_SPLIT_FAILED
+CHARACTER_DESCRIPTOR_COVERAGE_GAP
+HOOK_CHARACTER_MATCH_FAILED
+SIGNATURE_ACCESSORY_EVENT_SPECIFIC_REJECTED
+STORYBOARD_FALLBACK_BEAT_VISUAL_REGENERATED
+STORYBOARD_FALLBACK_BEAT_VISUAL_REGEN_FAILED
+FALLBACK_REGEN_SKIPPED_SHORT_SPAN
+FALLBACK_REGEN_CAP_REACHED
 ```
 
 Rules:

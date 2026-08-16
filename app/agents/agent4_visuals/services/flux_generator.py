@@ -45,7 +45,12 @@ from PIL import Image, ImageStat, UnidentifiedImageError
 
 from app.config import settings
 from app.agents.agent4_visuals.services import image_router
-from app.agents.agent4_visuals.subagents.storyboard_validator import composition_slot_variation
+from app.agents.agent4_visuals.subagents.storyboard_validator import (
+    LOGO_MENTION_WORDS,
+    _strip_existing_framing_clause,
+    composition_slot_variation,
+    has_positive_word_mention,
+)
 from app.services.flux_client import (
     DEFAULT_MODEL_KEY as _DEFAULT_MODEL_KEY,
     DEFAULT_WIDTH as _DEFAULT_WIDTH,
@@ -93,23 +98,29 @@ def canonical_character_descriptor(entry: dict) -> str:
         description = str(entry.get("description") or "").strip()
         age = str(entry.get("age") or "").strip()
         return f"{name}{f', {age}' if age else ''} — {description}" if name and description else ""
+    # signature_accessory is the one optional field (214377ac audit finding
+    # 2) — an empty accessory degrades to a descriptor line missing that one
+    # clause; it never disqualifies the whole descriptor, which would
+    # silently disable identity locking for that character entirely.
     fields = {
         key: str(entry.get(key) or "").strip()
         for key in (
             "apparent_age_band", "build", "hair_color", "hair_length", "hair_style",
             "facial_hair", "distinguishing_facial_features", "clothing_garment",
-            "clothing_colors", "signature_accessory",
+            "clothing_colors",
         )
     }
     if not name or not all(fields.values()):
         return ""
+    signature_accessory = str(entry.get("signature_accessory") or "").strip()
+    accessory_clause = f"; signature accessory: {signature_accessory}" if signature_accessory else ""
     return (
         f"{name} — apparent age: {fields['apparent_age_band']}; build: {fields['build']}; "
         f"hair: {fields['hair_color']}, {fields['hair_length']}, {fields['hair_style']}; "
         f"facial hair: {fields['facial_hair']}; distinguishing facial features: "
         f"{fields['distinguishing_facial_features']}; clothing: "
-        f"{fields['clothing_garment']} in {fields['clothing_colors']}; signature accessory: "
-        f"{fields['signature_accessory']}"
+        f"{fields['clothing_garment']} in {fields['clothing_colors']}"
+        f"{accessory_clause}"
     )
 
 # Luminance gate (operator-confirmed live-canary fix): a real production run
@@ -198,20 +209,51 @@ _TEXT_PROP_KEYWORD_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = tuple(
 # never interprets story meaning. The original text-bearing subject is omitted
 # because retaining it as "context" still causes Schnell to draw the object.
 _TEXT_PROP_MATERIAL_REFRAMES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("document", "report", "case file", "file folder", "letter", "diary", "manuscript"),
+    # Architectural/freestanding signage — consolidated (214377ac audit
+    # finding 6c): a building/wall/street sign is a physically distinct
+    # concern from a price/notice board (a smaller, often chalk- or
+    # paper-faced object) and from a document/letter (paper correspondence).
+    # This group used to be split across two places — "signage"/"storefront"
+    # sat in the board group below, and "sign" had its own group further
+    # down — so a prompt using the word "signage" matched the board group's
+    # chalk/price-board reframe purely by array position, never reaching the
+    # correct signage reframe at all. Checked FIRST, ahead of every other
+    # group, so a signage/sign mention can never again lose to an
+    # unrelated group by table order. Confirmed against a real run (beats
+    # 18/21, code_report/214377ac_visual_storyboard_quality_optimizations.md
+    # finding 6c): beat 18's "signage" only ever matched the old board
+    # group's own exclusive keyword (the dedicated sign group's "sign"
+    # pattern cannot match "signage" — the trailing "-age" breaks the
+    # required word boundary), and is fixed by this group existing at all;
+    # beat 21's "single-letter sign panel" matched the document group's bare
+    # "letter" (via the hyphen being a real word boundary) purely because
+    # the document group was checked before the dedicated sign group — fixed
+    # by putting the signage group ahead of the document group entirely, in
+    # addition to 6c(2) below.
+    (("building sign", "wall sign", "storefront sign", "signage", "sign",
+      "street sign", "name tag", "label", "identification card", "id card", "license"),
+     ("weathered material, mounting hardware, edges, and a hand interacting with it",
+      "an edge-on view of the object, scuffed surface, fasteners, and shallow focus")),
+    # 214377ac audit finding 6c(2): the bare "letter" keyword matched inside
+    # "single-letter" (a hyphenated compound — the hyphen is a real regex
+    # word boundary, so `\bletter\b` matches "single-**letter**" even though
+    # the sentence is about signage, not correspondence). Multi-word phrases
+    # require the full phrase as contiguous text, so a hyphenated compound
+    # that only contains the bare word can no longer collide — see
+    # tests/test_text_prop_plural_and_spelled_out_era.py's hyphenated-compound
+    # regression coverage.
+    (("document", "report", "case file", "file folder", "a letter",
+      "handwritten letter", "love letter", "diary", "manuscript"),
      ("paper texture, torn edges, folds, and a wax seal in close-up",
       "creased paper fibers, period fasteners, ink-stained fingertips, and raking light",
       "stacked paper edges, worn corners, binding thread, and hands sorting the pages")),
     (("checklist", "list"),
      ("a hand marking abstract rows on textured paper, with all marks out of focus",
       "creased paper, repeated non-legible strokes, a blunt pencil, and strong side light")),
-    (("board", "price board", "notice board", "signage", "storefront"),
+    (("board", "price board", "notice board"),
      ("chalk dust and a hand mid-stroke, with the board surface out of focus",
       "weathered painted surface, mounting brackets, peeling edges, and street context",
       "shopfront material details, worn trim, reflections, and an oblique unreadable sign face")),
-    (("sign", "street sign", "name tag", "label", "identification card", "id card", "license"),
-     ("weathered material, mounting hardware, edges, and a hand interacting with it",
-      "an edge-on view of the object, scuffed surface, fasteners, and shallow focus")),
     (("screen", "phone screen", "text message", "phone message"),
      ("screen glow reflected on a face and hands, with the display itself out of focus",
       "a face lit by soft device glow, fingers gripping the dark edge, display turned away")),
@@ -304,9 +346,19 @@ _MATERIAL_CONTEXT_LIGHTING_RE = re.compile(
 # Flux models occasionally bake in stock-photo-style watermarks, signatures,
 # or date stamps regardless of subject; this is the same one-clause-append
 # pattern already proven safe for text props, just applied unconditionally.
-UNIVERSAL_NO_ARTIFACT_CLAUSE = (
-    "no watermark, no signature, no visible date or timestamp, no logos"
-)
+#
+# "no logos" is split out from the always-safe base (214377ac audit finding
+# 6a): a real run's beat 0 requested "a bird-logo-shaped wall panel" (a
+# legitimate, on-topic subject — Twitter's real HQ signage) and then had
+# "no logos" appended onto the SAME prompt, a direct self-contradiction.
+# `build_no_artifact_clause()` below drops the logo sub-clause whenever the
+# prompt genuinely requests a logo/brand-mark/emblem anywhere (see
+# `_is_primary_subject_logo()`'s docstring for why this is a whole-prompt
+# check, not a primary-subject-window one); every other beat gets the
+# exact, byte-identical clause this constant always produced.
+_NO_ARTIFACT_CLAUSE_BASE = "no watermark, no signature, no visible date or timestamp"
+_NO_LOGOS_CLAUSE = "no logos"
+UNIVERSAL_NO_ARTIFACT_CLAUSE = f"{_NO_ARTIFACT_CLAUSE_BASE}, {_NO_LOGOS_CLAUSE}"
 
 # Task 2a (code_report/TODO, 2026-08-05): a text-bearing keyword merely
 # PRESENT somewhere in the scene ("...a market scene, newspapers stacked on
@@ -411,6 +463,58 @@ def _is_primary_subject_text_prop(beat: dict) -> bool:
     body = prompt[style_match.end():].strip(" ,") if style_match else prompt
     window_text = " ".join(body.lower().split()[:_PRIMARY_SUBJECT_WINDOW_WORDS])
     return any(pattern.search(window_text) for _, pattern in _TEXT_PROP_KEYWORD_PATTERNS)
+
+
+def _is_primary_subject_logo(beat: dict, flux_prompt: str = "") -> bool:
+    """True when the prompt genuinely requests a logo/brand-mark/emblem to
+    be visible ANYWHERE — not window-limited to the first
+    `_PRIMARY_SUBJECT_WINDOW_WORDS`.
+
+    A window-limited version of this check (mirroring
+    `_is_primary_subject_text_prop()`'s structured-field-or-early-window
+    rule) was tried first and proven wrong against real data: a real run's
+    beat 0 requested "a bird-logo-shaped wall panel... blurred in
+    background" — a genuine logo request, but described as background
+    context well past any reasonable primary-subject window, so the
+    window-limited check never caught it (confirmed by running it against
+    the actual persisted beat — zero of the run's 28 beats were detected,
+    including beat 0, the audit's own named example). `_is_primary_subject_text_prop()`'s
+    window scoping exists to avoid a full SCENE REWRITE for a merely
+    background text prop; that rationale does not transfer here — a logo
+    mentioned anywhere in the prompt, however peripheral, is still a logo
+    Flux was asked to render, so "no logos" is still self-contradictory
+    regardless of prominence. This function therefore reuses
+    `storyboard_validator.has_positive_word_mention()` — the same
+    negation-aware, whole-prompt predicate check 23 (`prompt_contradiction`)
+    itself uses — so the two can never disagree about what counts as a real
+    request. See code_report/214377ac_visual_storyboard_quality_optimizations.md
+    finding 6a.
+
+    `flux_prompt` lets a caller pass the CURRENT prompt text (e.g. already
+    text-prop-sanitized) rather than the beat's original, stale
+    `flux_prompt` field — mirrors how `has_bright_lighting_evidence()` is
+    called against the final prompt text, not a beat dict.
+    """
+    if str(beat.get("visual_type", "") or "").lower() == "logo":
+        return True
+    if str(beat.get("motif", "") or "").lower() == "logo":
+        return True
+
+    prompt = flux_prompt if flux_prompt else str(beat.get("flux_prompt", "") or "")
+    return any(has_positive_word_mention(prompt, word) for word in LOGO_MENTION_WORDS)
+
+
+def build_no_artifact_clause(beat: dict, flux_prompt: str = "") -> str:
+    """The universal no-artifact clause, minus "no logos" when the beat's
+    own primary subject IS a logo/brand-mark/emblem — appending "no logos"
+    onto a beat that legitimately requests one is a direct self-
+    contradiction (214377ac audit finding 6a, check 23 `prompt_contradiction`).
+    Every other beat gets the exact, byte-identical clause
+    `UNIVERSAL_NO_ARTIFACT_CLAUSE` always produced.
+    """
+    if _is_primary_subject_logo(beat, flux_prompt):
+        return _NO_ARTIFACT_CLAUSE_BASE
+    return UNIVERSAL_NO_ARTIFACT_CLAUSE
 
 
 def _derive_deemphasis_prompt(beat: dict, matched_keyword: str) -> str:
@@ -623,7 +727,7 @@ def generate_beat_image_with_routing(
 
 def _append_composition_variation(prompt: str, occurrence: int) -> tuple[str, str]:
     variation = composition_slot_variation(occurrence)
-    base = str(prompt or "").rstrip(". ")
+    base = _strip_existing_framing_clause(str(prompt or "").rstrip(". "))
     return (f"{base}, {variation}." if base else f"{variation}.", variation)
 
 
@@ -807,7 +911,11 @@ def _build_defect_rewrite_prompt(beat: dict, idx: int) -> str:
     from the beat's ``visual_intent`` (or the environment-safe base when the
     intent is too thin), a composition-slot variation drawn from the shared
     24-slot rotation, and BOTH corrective clauses. Pure string construction —
-    no AI call.
+    no AI call. ``base`` is stripped of any framing clause it might
+    incidentally already carry (e.g. ``visual_intent`` text mentioning a
+    shot distance/angle) before the new variation is appended — the same
+    defensive discipline as every other ``composition_slot_variation()``
+    append site (214377ac audit finding 6b).
     """
     intent = str(beat.get("visual_intent") or "").strip().rstrip(". ")
     if is_text_prop_beat(beat):
@@ -816,6 +924,7 @@ def _build_defect_rewrite_prompt(beat: dict, idx: int) -> str:
     base = intent if len(intent.split()) >= 4 else _ENV_SAFE_PROMPTS.get(
         environment, _ENV_SAFE_PROMPTS["other"],
     )
+    base = _strip_existing_framing_clause(base)
     rewritten = (
         f"{base}, {composition_slot_variation(idx)}, "
         f"{_WELL_LIT_REROLL_CLAUSE}, {_FULL_BLEED_REROLL_CLAUSE}."

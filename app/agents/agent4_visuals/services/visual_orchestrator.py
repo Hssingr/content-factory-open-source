@@ -93,6 +93,100 @@ _CHARACTER_APPEARANCE_CLAUSE_RE = re.compile(
 )
 
 
+_ACCESSORY_HEAD_NOUN_RE = re.compile(r"[a-zA-Z]+")
+
+
+def _accessory_head_noun(signature_accessory: str) -> str:
+    """Last content token of a signature_accessory phrase, lowercased —
+    e.g. "white porcelain sink" -> "sink". Pure string op, no AI call."""
+    tokens = _ACCESSORY_HEAD_NOUN_RE.findall(str(signature_accessory or ""))
+    return tokens[-1].lower() if tokens else ""
+
+
+def _head_noun_recurs(head_noun: str, text: str) -> bool:
+    """True when ``head_noun`` (plural-tolerant) appears anywhere in
+    ``text``.
+
+    This is a HEAD-NOUN match only, not a semantic one, and it can hit a
+    homonym: for a real blueprint (214377ac audit), Linda Yaccarino's
+    "corporate lanyard badge" accessory has head noun "badge", which also
+    matched major_turns[2]'s "$7.99 verification badge" — a product
+    feature, not her lanyard — so the accessory was kept "recurring" for a
+    reason that is coincidental, not because the badge phrase itself
+    actually recurred. Do not read a True result here as proof the SAME
+    physical object was mentioned twice. The failure direction is safe:
+    a coincidental homonym match only causes a KEEP (the conservative,
+    do-no-harm outcome for a plausible accessory) — it can never cause an
+    incorrect BLANK. Left as-is deliberately; do not "upgrade" this to
+    semantic/embedding matching without new evidence that homonym KEEPs are
+    actually a real problem in practice.
+    """
+    if not head_noun:
+        return False
+    pattern = re.compile(rf"\b{re.escape(head_noun)}s?\b", re.IGNORECASE)
+    return bool(pattern.search(str(text or "")))
+
+
+def _blank_event_derived_accessories(blueprint: dict | None, content_id: str = "") -> dict | None:
+    """Blank a character's signature_accessory when it looks lifted from the
+    hook's one-time narrated event rather than a genuine recurring item.
+
+    Head-noun matching (214377ac audit finding 2 / Gate A): the accessory's
+    head noun (see `_accessory_head_noun()`) is blanked when it appears in
+    `blueprint["hook"]` AND appears in no `major_turns` entry — a one-time
+    story prop is introduced in the hook and never recurs; a genuine
+    signature item either recurs across event text or is absent from the
+    hook entirely. Verified against the real persisted blueprint for run
+    214377ac-20f2-4af6-a88f-a50d8312dbd6 before this was wired in: correctly
+    blanks Elon Musk's "white porcelain sink" (head noun "sink" is in the
+    hook, never in major_turns) while keeping Linda Yaccarino's "corporate
+    lanyard badge" (head noun "badge" recurs in major_turns) and Parag
+    Agrawal's "wire-rimmed glasses" (head noun absent from the hook
+    entirely). See `_head_noun_recurs()` above for the homonym caveat on
+    the recurrence side of this test.
+
+    Defense-in-depth alongside the prompt/schema fix (system_prompt.py
+    PROMPT_VERSION 6.2) — catches a future prompt regression too. Pure,
+    in-memory only: never persists back to `Content.story_blueprint`, and a
+    blueprint that already has no character_descriptors (or no hook) is
+    returned completely untouched.
+    """
+    if not blueprint:
+        return blueprint
+    characters = blueprint.get("character_descriptors") or []
+    if not characters:
+        return blueprint
+    hook = str(blueprint.get("hook") or "")
+    major_turns = [str(turn) for turn in (blueprint.get("major_turns") or [])]
+
+    changed = False
+    updated_characters: list = []
+    for entry in characters:
+        if not isinstance(entry, dict):
+            updated_characters.append(entry)
+            continue
+        accessory = str(entry.get("signature_accessory") or "")
+        head_noun = _accessory_head_noun(accessory)
+        event_derived = (
+            head_noun
+            and _head_noun_recurs(head_noun, hook)
+            and not any(_head_noun_recurs(head_noun, turn) for turn in major_turns)
+        )
+        if event_derived:
+            logger.info(
+                "SIGNATURE_ACCESSORY_EVENT_SPECIFIC_REJECTED content=%s character=%s "
+                "accessory=%r head_noun=%r",
+                content_id, entry.get("name"), accessory, head_noun,
+            )
+            entry = {**entry, "signature_accessory": ""}
+            changed = True
+        updated_characters.append(entry)
+
+    if not changed:
+        return blueprint
+    return {**blueprint, "character_descriptors": updated_characters}
+
+
 def _strip_character_paraphrase(prompt: str, name: str) -> str:
     """Remove the named mention clause and adjacent appearance-only clauses."""
     chunks = [chunk.strip() for chunk in str(prompt or "").split(",") if chunk.strip()]
@@ -106,8 +200,64 @@ def _strip_character_paraphrase(prompt: str, name: str) -> str:
     return ", ".join(chunks)
 
 
-def _inject_character_descriptors(beats: list[dict], blueprint: dict | None) -> list[dict]:
+_COVERAGE_GAP_NAME_RE = re.compile(r"\b[A-Z][a-z]{2,}\b")
+_COVERAGE_GAP_STOPWORDS: frozenset[str] = frozenset({
+    "The", "This", "That", "These", "Those", "There", "Then", "But", "And",
+    "For", "Not", "Now", "When", "What", "Why", "How", "Where", "Who",
+    "Would", "Could", "Should", "Every", "Some", "Someone", "Something",
+    "Their", "They", "She", "His", "Her", "Him", "Its", "Instead", "Inside",
+    "Outside", "Interior", "Exterior", "Close", "Wide", "Medium", "Extreme",
+})
+_COVERAGE_GAP_MIN_OCCURRENCES = 2
+
+
+def _log_character_descriptor_coverage_gaps(
+    beats: list[dict], descriptors: list[tuple], content_id: str,
+) -> None:
+    """Log a capitalized name recurring across beat text with no matching
+    `character_descriptors` entry — finding 3's "persist unresolved
+    mentioned names for observability" item (see
+    code_report/214377ac_visual_storyboard_quality_optimizations.md).
+    Deterministic keyword scan, read-only — never mutates beats or blocks
+    the pipeline. `descriptors` may legitimately be empty (a story with zero
+    recognized recurring characters); this still runs in that case since a
+    recurring named mention with literally no descriptors is the clearest
+    possible gap.
+    """
+    known_names = {name.casefold() for name, *_rest in descriptors}
+    # Every individual name part (first, middle, last) counts as "known" —
+    # not just the full name and the surname — so a bare first-name mention
+    # of an already-described character (e.g. "Mara" alone from "Mara Voss")
+    # is not flagged as an unresolved gap.
+    known_name_tokens = {
+        token.casefold() for name, *_rest in descriptors for token in name.split()
+    }
+    counts: dict[str, int] = {}
+    for beat in beats:
+        text = " ".join(
+            str(beat.get(field, "") or "") for field in ("flux_prompt", "visual_intent")
+        )
+        for word in _COVERAGE_GAP_NAME_RE.findall(text):
+            if word in _COVERAGE_GAP_STOPWORDS:
+                continue
+            counts[word] = counts.get(word, 0) + 1
+    for word, count in counts.items():
+        if count < _COVERAGE_GAP_MIN_OCCURRENCES:
+            continue
+        folded = word.casefold()
+        if folded in known_names or folded in known_name_tokens:
+            continue
+        logger.warning(
+            "CHARACTER_DESCRIPTOR_COVERAGE_GAP content=%s name=%s occurrences=%d",
+            content_id, word, count,
+        )
+
+
+def _inject_character_descriptors(
+    beats: list[dict], blueprint: dict | None, content_id: str = "",
+) -> list[dict]:
     """Inject every referenced recurring character's canonical line verbatim."""
+    blueprint = _blank_event_derived_accessories(blueprint, content_id)
     descriptors = [
         (
             str(entry.get("name") or "").strip(),
@@ -119,13 +269,20 @@ def _inject_character_descriptors(beats: list[dict], blueprint: dict | None) -> 
         if isinstance(entry, dict)
     ]
     descriptors = [item for item in descriptors if item[0] and item[1]]
+    hook_character = str((blueprint or {}).get("hook_character_name") or "").strip().casefold()
+    _log_character_descriptor_coverage_gaps(beats, descriptors, content_id)
     if not descriptors:
+        if hook_character:
+            logger.warning(
+                "HOOK_CHARACTER_MATCH_FAILED content=%s reason=no_character_descriptors "
+                "hook_character_name=%s",
+                content_id, hook_character,
+            )
         return beats
     surname_counts: dict[str, int] = {}
     for name, *_rest in descriptors:
         surname = name.split()[-1].casefold()
         surname_counts[surname] = surname_counts.get(surname, 0) + 1
-    hook_character = str((blueprint or {}).get("hook_character_name") or "").strip().casefold()
     for beat in beats:
         is_hook = int(beat.get("beat_order", beat.get("section_order", -1))) == 0
         original_prompt = str(beat.get("flux_prompt") or "")
@@ -151,6 +308,13 @@ def _inject_character_descriptors(beats: list[dict], blueprint: dict | None) -> 
             if len(candidates) == 1:
                 inferred_hook_character = candidates[0]
         if beat.get("visual_category") != "person" and not (is_hook and inferred_hook_character):
+            if is_hook:
+                logger.warning(
+                    "HOOK_CHARACTER_MATCH_FAILED content=%s "
+                    "reason=hook_beat_no_character_identified "
+                    "hook_character_name=%s visual_category=%s",
+                    content_id, hook_character or "", beat.get("visual_category"),
+                )
             continue
         matched = []
         for name, line, reference, verified in descriptors:
@@ -167,6 +331,13 @@ def _inject_character_descriptors(beats: list[dict], blueprint: dict | None) -> 
             if matched_alias:
                 matched.append((name, line, reference, verified, matched_alias))
         if not matched:
+            if is_hook:
+                logger.warning(
+                    "HOOK_CHARACTER_MATCH_FAILED content=%s "
+                    "reason=no_descriptor_text_match hook_character_name=%s "
+                    "inferred_hook_character=%s",
+                    content_id, hook_character or "", inferred_hook_character or "",
+                )
             continue
         beat["visual_category"] = "person"
         cleaned = original_prompt
@@ -969,7 +1140,7 @@ def _run_visual_pass(
     # Canonical character appearance is Python-owned. Every matching person
     # beat receives the same structured blueprint line before any later prompt
     # mutation; images remain independently generated.
-    beats = _inject_character_descriptors(beats, blueprint)
+    beats = _inject_character_descriptors(beats, blueprint, content_id=str(content_id))
 
     # The second, flat-2000ms micro-beat cleanup that used to run here is
     # deleted (fresh full-system audit §3.2): it systematically merged away
@@ -1700,6 +1871,7 @@ def _run_child_short_visuals(
         # written child prompts receive the same references as inherited ones.
         beats = _inject_character_descriptors(
             beats, resolve_effective_story_blueprint(content, db),
+            content_id=str(content_id),
         )
 
         # Same storyboard validation gate the parent path runs (§ "Parent visual

@@ -354,7 +354,22 @@ def _inject_character_descriptors(
             verified for _name, _line, _reference, verified, _alias in matched
         )
         beat["visual_intent"] = cleaned_intent
-        beat["flux_prompt"] = preserve_character_descriptor_lines(beat, cleaned)
+        final_prompt = preserve_character_descriptor_lines(beat, cleaned)
+        # Fix batch item 5 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 2b): before/after record for _strip_character_paraphrase(),
+        # matching TEXT_PROP_PROMPT_SANITIZED's existing shape. This
+        # mutation had no log line at all — a real audit gap, since
+        # suspected over-deletion (a non-appearance chunk swept up by
+        # _CHARACTER_APPEARANCE_CLAUSE_RE's run-style deletion, e.g.
+        # "face-to-face negotiation") was previously unmeasurable from any
+        # available data.
+        logger.info(
+            "CHARACTER_DESCRIPTOR_INJECTED beat=%d original_prompt=%r "
+            "stripped_prompt=%r final_prompt=%r",
+            int(beat.get("beat_order", beat.get("section_order", -1))),
+            original_prompt[:160], cleaned, final_prompt,
+        )
+        beat["flux_prompt"] = final_prompt
     return beats
 
 
@@ -1307,9 +1322,26 @@ def _check_storyboard_issues(
 
 
 def _log_storyboard_major_issues(issues: list[dict]) -> None:
-    """Log MAJOR validator findings — telemetry only, never a retry (D1.5)."""
+    """Log MAJOR validator findings — telemetry only, never a retry (D1.5).
+
+    Fix batch item 5 (code_report/prompt_mutation_pipeline_audit.md Tier
+    3, logging-gap finding): MAJOR findings used to be visible ONLY in the
+    aggregate summary line below (count + check names, no beat identity) —
+    unlike MINOR findings, which already get one line per beat via
+    `_collect_storyboard_issues()`. This made a real audit (this file's own
+    Tier 3 cross-check) harder than necessary: confirming a MAJOR fired was
+    easy, but identifying WHICH beat required cross-referencing the DB beat
+    dump by hand. Each MAJOR now also gets its own per-beat line, mirroring
+    the MINOR shape exactly, in addition to (never instead of) the
+    aggregate summary.
+    """
     major_issues = [i for i in issues if i["severity"] == "MAJOR"]
     if major_issues:
+        for issue in major_issues:
+            logger.warning(
+                "Storyboard MAJOR: beat=%d check=%s — %s",
+                issue["beat_order"], issue["check"], issue["description"][:200],
+            )
         logger.warning(
             "Storyboard MAJOR issue(s) found — telemetry only, no retry. "
             "MAJOR_count=%d checks=%s",
@@ -1882,6 +1914,14 @@ def _run_child_short_visuals(
         issues = _collect_storyboard_issues(beats, image_style=image_style, visual_style=visual_style)
         major_issues = [i for i in issues if i["severity"] == "MAJOR"]
         if major_issues:
+            # Fix batch item 5 — per-beat MAJOR lines, mirroring the parent
+            # path's _log_storyboard_major_issues() and the MINOR shape
+            # _collect_storyboard_issues() already uses.
+            for issue in major_issues:
+                logger.warning(
+                    "Storyboard MAJOR: beat=%d check=%s — %s",
+                    issue["beat_order"], issue["check"], issue["description"][:200],
+                )
             logger.error(
                 "Storyboard MAJOR issue(s) found in child short remap — telemetry only, "
                 "no remediation attempted, proceeding (pipeline not blocked per spec). "

@@ -95,6 +95,30 @@ class TestParentStoryboardValidationIsTelemetryOnly(unittest.TestCase):
         self.assertEqual(result[0]["flux_prompt"], beats[0]["flux_prompt"])
         self.assertTrue(any("MAJOR" in m for m in logs.output))
 
+    def test_major_finding_gets_a_per_beat_log_line_not_just_the_aggregate(self):
+        # Fix batch item 5 (code_report/prompt_mutation_pipeline_audit.md
+        # Tier 3, logging-gap finding): MAJOR findings used to appear only
+        # in the aggregate MAJOR_count=/checks=[...] summary line, with no
+        # beat identity — unlike MINOR findings, which already get one line
+        # per beat. This made a real audit harder than it needed to be.
+        beats = [_major_triggering_beat(0)]
+
+        with self.assertLogs(
+            "app.agents.agent4_visuals.services.visual_orchestrator", level="WARNING"
+        ) as logs:
+            vo._run_storyboard_validation(beats)
+
+        # This fixture triggers TWO real MAJOR checks at once
+        # (forbidden_flux_word: "mysterious"; ai_text_rendering_requested:
+        # the quoted "LEAVE NOW" phrase) — both get their own per-beat line.
+        per_beat_lines = [m for m in logs.output if "Storyboard MAJOR: beat=0" in m]
+        self.assertEqual(len(per_beat_lines), 2)
+        checks_logged = {"forbidden_flux_word", "ai_text_rendering_requested"}
+        for check in checks_logged:
+            self.assertTrue(any(check in line for line in per_beat_lines), check)
+        # The aggregate summary line still fires too — additive, not a replacement.
+        self.assertTrue(any("MAJOR_count=" in m for m in logs.output))
+
     def test_clean_storyboard_returns_unchanged(self):
         beats = [{
             "beat_order": 0, "section_order": 0, "audio_start_ms": 0, "audio_end_ms": 3000,
@@ -252,6 +276,38 @@ class TestChildShortVisualsSkipsRemediation(unittest.TestCase):
         persisted = [row for row in db.video_sections if row.language == "en"]
         self.assertEqual(len(persisted), 1)
         self.assertEqual(persisted[0].flux_prompt, remap_beats[0]["flux_prompt"])
+
+    def test_child_remap_major_finding_also_gets_a_per_beat_log_line(self):
+        # Fix batch item 5 — same per-beat MAJOR logging gap, child remap
+        # path's own separate (non-shared) log block.
+        content_id = uuid.uuid4()
+        parent_content_id = uuid.uuid4()
+        db = _FakeDb()
+        db.video_sections.append(VideoSection(
+            content_id=parent_content_id, language="__visual__", section_order=0,
+            script_text="", audio_start_ms=0, audio_end_ms=0,
+        ))
+        content = SimpleNamespace(id=content_id, parent_content_id=parent_content_id)
+        channel = SimpleNamespace(niche="true crime", tone="suspenseful")
+        script = SimpleNamespace(voice_script="Sam finds a sign in the hallway.")
+        scripts_by_lang = {"en": script}
+        audio = SimpleNamespace(duration_ms=6000, whisper_transcript=[])
+        audio_by_lang = {"en": audio}
+        remap_beats = [_major_triggering_beat(0)]
+
+        with (
+            patch.object(vo, "remap_beats_for_short", return_value=remap_beats),
+            patch.object(vo, "generate_pending_beat_images", side_effect=lambda beats, cid: beats),
+            patch.object(vo, "save_beat_review_metadata", return_value=None),
+        ):
+            with self.assertLogs(
+                "app.agents.agent4_visuals.services.visual_orchestrator", level="WARNING"
+            ) as logs:
+                vo._run_child_short_visuals(content, channel, scripts_by_lang, audio_by_lang, db)
+
+        per_beat_lines = [m for m in logs.output if "Storyboard MAJOR: beat=0" in m]
+        self.assertEqual(len(per_beat_lines), 2)
+        self.assertTrue(any("ai_text_rendering_requested" in line for line in per_beat_lines))
 
 
 class TestWhisperResumeReusesExistingTranscript(unittest.TestCase):

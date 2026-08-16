@@ -324,3 +324,30 @@ def test_every_person_beat_generates_its_own_image_after_anchor_retirement():
 
     assert calls == [0, 1, 2]
     assert len({beat["media_url"] for beat in generated}) == 3
+
+
+def test_character_descriptor_injection_logs_before_and_after_prompt(caplog):
+    # Fix batch item 5 (code_report/prompt_mutation_pipeline_audit.md Tier
+    # 2b): _strip_character_paraphrase() had no before/after record
+    # anywhere, making suspected over-deletion unmeasurable. This log line
+    # closes that gap, matching TEXT_PROP_PROMPT_SANITIZED's shape.
+    import logging
+
+    beat = _person(0, "opens a door")
+    original_prompt = beat["flux_prompt"]
+
+    with caplog.at_level(logging.INFO, logger="app.agents.agent4_visuals.services.visual_orchestrator"):
+        result = _inject_character_descriptors([beat], BLUEPRINT)[0]
+
+    matching = [r for r in caplog.records if "CHARACTER_DESCRIPTOR_INJECTED" in r.message]
+    assert len(matching) == 1
+    logged = matching[0].message
+    assert "beat=0" in logged
+    # The original (pre-strip) prompt still names the wrong hair/dress
+    # Claude wrote — recoverable from the log even though it's gone from
+    # the final, persisted flux_prompt.
+    assert "cropped blond hair and a red dress" in logged
+    assert original_prompt[:50] in logged
+    # The final prompt is the canonical descriptor, not Claude's paraphrase.
+    assert CANONICAL in logged
+    assert result["flux_prompt"] in logged

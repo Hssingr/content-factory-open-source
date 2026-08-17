@@ -122,7 +122,6 @@ def call_claude(
     *,
     task: str,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> str:
     """Make a single-turn Claude API call. Shared entry point for all agents.
 
@@ -150,7 +149,7 @@ def call_claude(
         anthropic.APIConnectionError: On network or config errors (not retried).
         anthropic.APIError: On any other non-retryable API error.
     """
-    text, _usage = _call_claude_core(system_prompt, user_message, max_tokens, task, model_override, temperature)
+    text, _usage = _call_claude_core(system_prompt, user_message, max_tokens, task, model_override)
     return text
 
 
@@ -160,7 +159,6 @@ def _call_claude_core(
     max_tokens: int,
     task: str,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> tuple[str, dict]:
     """Shared retry/caching/logging core for ``call_claude``.
 
@@ -183,15 +181,12 @@ def _call_claude_core(
     for attempt in range(_MAX_RETRIES):
         _t0 = _time.monotonic()
         try:
-            request = {
-                "model": model,
-                "max_tokens": max_tokens,
-                "system": system,
-                "messages": [{"role": "user", "content": user_message}],
-            }
-            if temperature is not None:
-                request["temperature"] = temperature
-            response = _get_client().messages.create(**request)
+            response = _get_client().messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[{"role": "user", "content": user_message}],
+            )
             elapsed_ms = int((_time.monotonic() - _t0) * 1000)
             usage = {
                 "input_tokens": response.usage.input_tokens,
@@ -276,7 +271,6 @@ def call_claude_structured(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> dict:
     """Make a structured Claude call using forced tool use.
 
@@ -315,7 +309,6 @@ def call_claude_structured(
         input_schema=input_schema,
         max_tokens=max_tokens,
         model_override=model_override,
-        temperature=temperature,
     )
     return result
 
@@ -329,7 +322,6 @@ def call_claude_structured_with_usage(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> tuple[dict, dict]:
     """Make a structured Claude call using forced tool use and also return token-usage diagnostics.
 
@@ -404,17 +396,14 @@ def call_claude_structured_with_usage(
     for attempt in range(_MAX_RETRIES):
         _t0 = _time.monotonic()
         try:
-            request = {
-                "model": model,
-                "max_tokens": max_tokens,
-                "system": system,
-                "tools": [tool],  # type: ignore[arg-type]
-                "tool_choice": {"type": "tool", "name": schema_name},
-                "messages": [{"role": "user", "content": user_message}],
-            }
-            if temperature is not None:
-                request["temperature"] = temperature
-            response = _get_client().messages.create(**request)
+            response = _get_client().messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                tools=[tool],  # type: ignore[arg-type]
+                tool_choice={"type": "tool", "name": schema_name},
+                messages=[{"role": "user", "content": user_message}],
+            )
             elapsed_ms = int((_time.monotonic() - _t0) * 1000)
             usage = {
                 "input_tokens": response.usage.input_tokens,
@@ -482,7 +471,6 @@ def call_claude_with_tools(
     *,
     task: str,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> str:
     """Run an agentic Claude loop that may call tools multiple times.
 
@@ -520,16 +508,13 @@ def call_claude_with_tools(
 
     for round_num in range(max_rounds):
         try:
-            request = {
-                "model": model,
-                "max_tokens": max_tokens,
-                "system": system,
-                "tools": tools,  # type: ignore[arg-type]
-                "messages": messages,
-            }
-            if temperature is not None:
-                request["temperature"] = temperature
-            response = _get_client().messages.create(**request)
+            response = _get_client().messages.create(
+                model=model,
+                max_tokens=max_tokens,
+                system=system,
+                tools=tools,  # type: ignore[arg-type]
+                messages=messages,
+            )
         except (anthropic.RateLimitError, anthropic.APITimeoutError) as exc:
             wait = _BACKOFF_BASE ** min(round_num, 2)
             logger.warning("Tool loop transient error (round %d): %s — retrying in %ds", round_num + 1, exc, wait)

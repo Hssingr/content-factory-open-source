@@ -50,7 +50,7 @@ class CallLlmDispatchTest(unittest.TestCase):
             result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_episode_script", model_override="x")
 
         self.assertEqual(result, "claude answer")
-        mock_claude.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x", temperature=0.7)
+        mock_claude.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x")
 
     def test_openai_provider_routes_to_the_openai_adapter_only(self) -> None:
         from app.config import settings
@@ -60,7 +60,7 @@ class CallLlmDispatchTest(unittest.TestCase):
             result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_episode_script", model_override="x")
 
         self.assertEqual(result, "gpt answer")
-        mock_gpt.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x", temperature=0.7)
+        mock_gpt.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x")
 
     def test_unrecognized_provider_raises_without_calling_either_adapter(self) -> None:
         from app.config import settings

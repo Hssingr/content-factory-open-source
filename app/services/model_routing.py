@@ -95,16 +95,6 @@ MODEL_ROUTING: dict[str, str] = {
     "content_reformat": BUDGET,
 }
 
-TASK_TEMPERATURES: dict[str, float] = {
-    "story_premise": 1.0, "story_synthesis": 1.0, "story_premise_revision": 0.9,
-    "thumbnail_prompt": 0.9, "storyboard": 0.8, "section_generation": 0.8,
-    "solo_short_script": 0.8, "short_episode_script": 0.7,
-    "platform_metadata": 0.7, "field_suggestion": 0.7,
-    "channel_research": 0.7, "channel_concept_validation": 0.3,
-    "native_adaptation": 0.6, "story_blueprint": 0.5, "shorts_planner": 0.4,
-    "story_research": 0.3, "story_gate_scoring": 0.2,
-    "short_storyboard_remap": 0.1, "content_reformat": 0.0,
-}
 
 
 def resolve_model(task: str, model_override: str | None = None, *, provider: str = "anthropic") -> str:

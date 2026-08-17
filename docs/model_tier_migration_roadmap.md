@@ -19,3 +19,5 @@
 - `tests/test_harness_gate_score_display.py` cannot collect because it imports the missing `DISCOVERY_NONE_MESSAGE` from `test_pipeline/test_full_pipeline.py`. This predates the tier migration and is outside its scope.
 - `tests/test_local_quality_scripts.py` cannot collect because `scripts.local_quality.common` is absent. This predates the tier migration and is outside its scope.
 - Five OpenAI adapter tests fail under the repository’s test stub because it does not provide the SDK exception classes (`RateLimitError`, `APITimeoutError`, and related types). No production task currently selects the OpenAI provider path; this is separate test-fixture work.
+- Anthropic rejects `temperature` for the Claude 5 model family (HTTP 400, `temperature is deprecated for this model`). A live run exposed this when `story_gate_scoring` at `0.2` failed while `story_premise` at `1.0` passed.
+- The OpenAI adapter still forwards temperature when supplied. This is untested against `gpt-5.5-pro` / `gpt-5.6-*`, which may have the same restriction; verify before running with `LLM_PROVIDER=openai`.

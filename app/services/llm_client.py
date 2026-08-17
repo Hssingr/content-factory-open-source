@@ -22,7 +22,6 @@ simply the only implementation ``call_llm_with_tools`` has.
 """
 
 from app.services import anthropic_llm_client, openai_llm_client
-from app.services.model_routing import TASK_TEMPERATURES
 
 
 def _resolve_provider() -> str:
@@ -44,7 +43,6 @@ def call_llm(
     *,
     task: str,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> str:
     """Make a single-turn free-form LLM call. Shared entry point for all agents.
 
@@ -52,17 +50,16 @@ def call_llm(
     routing via ``task``, cache_control behavior, retry/error semantics) —
     identical here, just dispatched through the active provider.
     """
-    temperature = TASK_TEMPERATURES.get(task) if temperature is None else temperature
     provider = _resolve_provider()
     if provider == "anthropic":
         return anthropic_llm_client.call_claude(
             system_prompt, user_message, max_tokens,
-            task=task, model_override=model_override, temperature=temperature,
+            task=task, model_override=model_override,
         )
     if provider == "openai":
         return openai_llm_client.call_gpt(
             system_prompt, user_message, max_tokens,
-            task=task, model_override=model_override, temperature=temperature,
+            task=task, model_override=model_override,
         )
     raise _unimplemented("call_llm", provider)
 
@@ -76,7 +73,6 @@ def call_llm_structured(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> dict:
     """Make a structured LLM call using forced tool use / function calling.
 
@@ -91,7 +87,6 @@ def call_llm_structured(
         input_schema=input_schema,
         max_tokens=max_tokens,
         model_override=model_override,
-        temperature=temperature,
     )
     return result
 
@@ -105,7 +100,6 @@ def call_llm_structured_with_usage(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> tuple[dict, dict]:
     """Structured LLM call that also returns token-usage diagnostics.
 
@@ -113,7 +107,6 @@ def call_llm_structured_with_usage(
     full contract — identical here, just dispatched through the active
     provider.
     """
-    temperature = TASK_TEMPERATURES.get(task) if temperature is None else temperature
     provider = _resolve_provider()
     if provider == "anthropic":
         return anthropic_llm_client.call_claude_structured_with_usage(
@@ -124,7 +117,6 @@ def call_llm_structured_with_usage(
             input_schema=input_schema,
             max_tokens=max_tokens,
             model_override=model_override,
-            temperature=temperature,
         )
     if provider == "openai":
         return openai_llm_client.call_gpt_structured_with_usage(
@@ -135,7 +127,6 @@ def call_llm_structured_with_usage(
             input_schema=input_schema,
             max_tokens=max_tokens,
             model_override=model_override,
-            temperature=temperature,
         )
     raise _unimplemented("call_llm_structured_with_usage", provider)
 
@@ -149,7 +140,6 @@ def call_llm_with_tools(
     *,
     task: str,
     model_override: str | None = None,
-    temperature: float | None = None,
 ) -> str:
     """Run an agentic LLM loop that may call tools multiple times.
 
@@ -161,8 +151,7 @@ def call_llm_with_tools(
     provider-pin table (that lands in Phase 3) — today it is simply the
     only implementation that exists.
     """
-    temperature = TASK_TEMPERATURES.get(task) if temperature is None else temperature
     return anthropic_llm_client.call_claude_with_tools(
         system_prompt, user_message, tools, max_tokens, max_rounds,
-        task=task, model_override=model_override, temperature=temperature,
+        task=task, model_override=model_override,
     )

@@ -1551,24 +1551,55 @@ def score_story_for_gate(
         f"Story body:\n{story.body[:6000]}"
     )
 
-    result = call_llm_structured(
-        task="story_gate_scoring",
-        system_prompt=_SINGLE_STORY_SCORING_SYSTEM_PROMPT,
-        user_message=user_message,
-        schema_name="story_gate_scoring",
-        input_schema=_SINGLE_STORY_SCORING_SCHEMA,
-        max_tokens=512,
+    # Shape retry (mirrors the storyboard batch shape-retry convention,
+    # CLAUDE.md §11.4): Anthropic's forced tool-use does not strictly enforce
+    # a JSON Schema's nested `required` list — a live run returned a
+    # syntactically valid `{"scores": {}}` with every dimension silently
+    # absent, despite `additionalProperties: False` and `required` naming
+    # all 8 keys. This is a malformed/incomplete structured response, not a
+    # content-quality judgment, so one same-prompt retry is allowed under the
+    # Elimination Mandate's transport/disaster-recovery carve-out. A second
+    # failure still raises loud.
+    last_missing: list[str] = []
+    last_result: dict | None = None
+    for attempt in range(2):
+        result = call_llm_structured(
+            task="story_gate_scoring",
+            system_prompt=_SINGLE_STORY_SCORING_SYSTEM_PROMPT,
+            user_message=user_message,
+            schema_name="story_gate_scoring",
+            input_schema=_SINGLE_STORY_SCORING_SCHEMA,
+            max_tokens=512,
+        )
+
+        raw_scores = result.get("scores")
+        if not isinstance(raw_scores, dict):
+            logger.warning(
+                "score_story_for_gate: 'scores' missing or not a dict (attempt=%d/2) "
+                "present_keys=%s raw_result=%.500r",
+                attempt + 1, sorted(result.keys()), result,
+            )
+            last_missing = _SCORING_DIMENSIONS
+            last_result = result
+            continue
+
+        missing = [d for d in _SCORING_DIMENSIONS if d not in raw_scores]
+        if missing:
+            logger.warning(
+                "score_story_for_gate: missing dimensions (attempt=%d/2) missing=%s "
+                "present_keys=%s raw_scores=%.500r",
+                attempt + 1, missing, sorted(raw_scores.keys()), raw_scores,
+            )
+            last_missing = missing
+            last_result = result
+            continue
+
+        return result
+
+    raise ValueError(
+        f"score_story_for_gate: missing dimensions after 2 attempts: {last_missing} "
+        f"(last response: {last_result!r})"
     )
-
-    raw_scores = result.get("scores")
-    if not isinstance(raw_scores, dict):
-        raise ValueError("score_story_for_gate: 'scores' missing or not a dict in response")
-
-    missing = [d for d in _SCORING_DIMENSIONS if d not in raw_scores]
-    if missing:
-        raise ValueError(f"score_story_for_gate: missing dimensions: {missing}")
-
-    return result
 
 
 # ── Standalone short planning: Shorts Planner ──────────────────────────────────────────────────

@@ -41,7 +41,6 @@ from app.agents.agent6_metadata import system_prompt as agent6_system_prompt
 # (roadmaps/llm_provider_switch_roadmap.md §7 Phase 4). If a new structured
 # call is added, add its schema here too — this list IS the audit surface.
 _ALL_REAL_SCHEMAS: dict[str, dict] = {
-    "agent1_setup._PUBLISH_TIMING_SCHEMA": agent1_system_prompt._PUBLISH_TIMING_SCHEMA,
     "agent1_setup._CONCEPT_VALIDATION_SCHEMA": agent1_system_prompt._CONCEPT_VALIDATION_SCHEMA,
     "agent1_setup._RESEARCH_NARRATIVE_SCHEMA": agent1_system_prompt._RESEARCH_NARRATIVE_SCHEMA,
     "story_generator._STORY_PREMISE_SCHEMA": story_generator._STORY_PREMISE_SCHEMA,

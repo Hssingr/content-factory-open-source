@@ -55,7 +55,6 @@ export const api = {
   getReadiness:        (id)         => req('GET',    `/channels/${id}/readiness`),
   activateChannel:     (id)         => req('POST',   `/channels/${id}/activate`),
   deactivateChannel:   (id)         => req('POST',   `/channels/${id}/deactivate`),
-  suggestTiming:       (id)         => req('POST',   `/channels/${id}/suggest-timing`),
 
   // Channel logo + derived watermark (CLAUDE.md §8.9) — optional, set during
   // the Logo wizard step. Upload accepts immediately; generate produces a

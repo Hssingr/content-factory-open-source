@@ -37,9 +37,6 @@ function DayPicker({ selected, onChange }) {
 export default function ScheduleSection({
   videosPerWeek, setVideosPerWeek,
   timings, setTimings,
-  onSuggestTiming, suggestingTiming,
-  languagesSaved,
-  channelId,
   languages,
 }) {
   const langLabel = code => LANGUAGES.find(l => l.code === code)?.label ?? code
@@ -47,14 +44,9 @@ export default function ScheduleSection({
   const updateTiming = (lang, field, value) =>
     setTimings(prev => prev.map(t => t.language === lang ? { ...t, [field]: value } : t))
 
-  // Bug fix (Scheduler Visibility): the schedule grid used to stay hidden
-  // until "Suggest timing" was clicked, forcing that AI call before a manual
-  // schedule could even be entered. Seed one default (manually-editable) row
-  // per selected language as soon as this step is reached — Suggest timing
-  // remains available as an optional enhancement that overwrites these
-  // defaults, but Save & Continue never requires it. Only fills in rows for
-  // languages that don't already have one — never overwrites an existing or
-  // AI-suggested entry.
+  // Seed one default (manually-editable) row per selected language as soon as
+  // this step is reached. Only fills missing languages and never overwrites
+  // an existing entry.
   useEffect(() => {
     if (!languages || languages.length === 0) return
     setTimings(prev => {
@@ -80,28 +72,6 @@ export default function ScheduleSection({
           style={{ maxWidth: 100 }}
         />
       </div>
-      {/* ── Timing suggestion ───────────────────────── */}
-      {channelId && (
-        <div className="field">
-          <label className="field-label">Optimal publish times</label>
-          <button
-            type="button"
-            className="btn-suggest"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={onSuggestTiming}
-            disabled={suggestingTiming || !languagesSaved}
-            title={!languagesSaved ? 'Save languages first (Section 2)' : 'Ask Claude for optimal publish schedule'}
-          >
-            {suggestingTiming ? '…' : '✨ Suggest timing'}
-          </button>
-          <p className="placeholder" style={{ fontSize: '0.78rem', marginTop: 4 }}>
-            {languagesSaved
-              ? 'Optional — edit the schedule below manually, or ask Claude to suggest optimal times.'
-              : 'Save languages first to get timing suggestions. You can still set the schedule manually below.'}
-          </p>
-        </div>
-      )}
-
       {/* ── Editable timing grid ────────────────────── */}
       {timings.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>

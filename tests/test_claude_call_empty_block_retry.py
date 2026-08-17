@@ -66,7 +66,7 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client.messages.create.return_value = response
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "the real short script json")
         self.assertEqual(fake_client.messages.create.call_count, 1)
@@ -81,7 +81,7 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client.messages.create.return_value = response
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "the real answer")
         self.assertEqual(fake_client.messages.create.call_count, 1)
@@ -96,7 +96,7 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client.messages.create.return_value = response
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "plain single-block answer")
 
@@ -112,7 +112,7 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
              patch.object(anthropic_llm_client._time, "sleep"):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.messages.create.call_count, 2)
@@ -127,7 +127,7 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
              patch.object(anthropic_llm_client._time, "sleep"):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.messages.create.call_count, 2)
@@ -147,7 +147,7 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
              patch.object(anthropic_llm_client._time, "sleep"):
             with self.assertRaises(ValueError) as ctx:
-                anthropic_llm_client.call_claude("system", "user", task="short_script")
+                anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertIn("no usable text block", str(ctx.exception))
         self.assertIn("block_types", str(ctx.exception))
@@ -163,7 +163,7 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
 
         with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
              patch.object(anthropic_llm_client._time, "sleep"):
-            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
+            result = anthropic_llm_client.call_claude("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "real content")
 

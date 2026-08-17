@@ -256,7 +256,7 @@ def generate_story_premise(
 
     try:
         result = call_llm_structured(
-            task="story_synthesis",
+            task="story_premise",
             system_prompt=_STORY_PREMISE_SYSTEM_PROMPT,
             user_message=user_message,
             schema_name="story_premise",
@@ -419,7 +419,7 @@ def revise_story_premise(
 
     try:
         result = call_llm_structured(
-            task="story_synthesis",
+            task="story_premise_revision",
             system_prompt=_STORY_PREMISE_REVISION_SYSTEM_PROMPT,
             user_message=user_message,
             schema_name="story_premise_revision",

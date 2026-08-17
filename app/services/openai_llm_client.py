@@ -68,6 +68,7 @@ def call_gpt(
     *,
     task: str,
     model_override: str | None = None,
+    temperature: float | None = None,
 ) -> str:
     """Make a single-turn free-form OpenAI chat completion.
 
@@ -83,7 +84,7 @@ def call_gpt(
         openai.APIConnectionError: On network or config errors (not retried).
         openai.APIError: On any other non-retryable API error.
     """
-    text, _usage = _call_gpt_core(system_prompt, user_message, max_tokens, task, model_override)
+    text, _usage = _call_gpt_core(system_prompt, user_message, max_tokens, task, model_override, temperature)
     return text
 
 
@@ -93,6 +94,7 @@ def _call_gpt_core(
     max_tokens: int,
     task: str,
     model_override: str | None = None,
+    temperature: float | None = None,
 ) -> tuple[str, dict]:
     """Shared retry/logging core for ``call_gpt``. Mirrors ``_call_claude_core``."""
     model = resolve_model(task, model_override, provider="openai")
@@ -107,25 +109,28 @@ def _call_gpt_core(
     for attempt in range(_MAX_RETRIES):
         _t0 = _time.monotonic()
         try:
-            response = _get_client().chat.completions.create(
-                model=model,
+            request = {
+                "model": model,
                 # OpenAI deprecated `max_tokens` in favor of `max_completion_tokens`
                 # for the Chat Completions endpoint; using the current name here.
                 # Verify against the operator's actual target model before the
                 # first live run (CLAUDE.md §19.1 — this codebase cannot verify
                 # live provider behavior itself).
-                max_completion_tokens=max_tokens,
-                messages=[
+                "max_completion_tokens": max_tokens,
+                "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_message},
                 ],
-            )
+            }
+            if temperature is not None:
+                request["temperature"] = temperature
+            response = _get_client().chat.completions.create(**request)
             elapsed_ms = int((_time.monotonic() - _t0) * 1000)
             usage = _extract_usage(response.usage)
             logger.info(
-                "call_gpt ok: task=%s model=%s attempt=%d elapsed_ms=%d "
+                "call_gpt ok: task=%s requested_model=%s answered_model=%s attempt=%d elapsed_ms=%d "
                 "input_tokens=%d output_tokens=%d cache_read=%d",
-                task, model, attempt + 1, elapsed_ms,
+                    task, model, getattr(response, "model", "UNKNOWN"), attempt + 1, elapsed_ms,
                 usage["input_tokens"], usage["output_tokens"],
                 usage["cache_read_input_tokens"],
             )
@@ -178,6 +183,7 @@ def call_gpt_structured(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
+    temperature: float | None = None,
 ) -> dict:
     """Make a structured OpenAI call using forced function-calling.
 
@@ -191,6 +197,7 @@ def call_gpt_structured(
         input_schema=input_schema,
         max_tokens=max_tokens,
         model_override=model_override,
+        temperature=temperature,
     )
     return result
 
@@ -204,6 +211,7 @@ def call_gpt_structured_with_usage(
     input_schema: dict,
     max_tokens: int = 1024,
     model_override: str | None = None,
+    temperature: float | None = None,
 ) -> tuple[dict, dict]:
     """Structured OpenAI call that also returns token-usage diagnostics.
 
@@ -264,22 +272,25 @@ def call_gpt_structured_with_usage(
     for attempt in range(_MAX_RETRIES):
         _t0 = _time.monotonic()
         try:
-            response = _get_client().chat.completions.create(
-                model=model,
-                max_completion_tokens=max_tokens,
-                messages=[
+            request = {
+                "model": model,
+                "max_completion_tokens": max_tokens,
+                "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_message},
                 ],
-                tools=[tool],
-                tool_choice={"type": "function", "function": {"name": schema_name}},
-            )
+                "tools": [tool],
+                "tool_choice": {"type": "function", "function": {"name": schema_name}},
+            }
+            if temperature is not None:
+                request["temperature"] = temperature
+            response = _get_client().chat.completions.create(**request)
             elapsed_ms = int((_time.monotonic() - _t0) * 1000)
             usage = _extract_usage(response.usage)
             logger.info(
-                "call_gpt_structured ok: task=%s model=%s schema=%s attempt=%d "
+                "call_gpt_structured ok: task=%s requested_model=%s answered_model=%s schema=%s attempt=%d "
                 "elapsed_ms=%d input_tokens=%d output_tokens=%d",
-                task, model, schema_name, attempt + 1, elapsed_ms,
+                    task, model, getattr(response, "model", "UNKNOWN"), schema_name, attempt + 1, elapsed_ms,
                 usage["input_tokens"], usage["output_tokens"],
             )
 

@@ -60,7 +60,6 @@ export default function App() {
   // ── Schedule + Content Factory V3 fields ────────────────────
   const [videosPerWeek, setVideosPerWeek] = useState(3)
   const [timings, setTimings] = useState([])
-  const [suggestingTime, setSuggestingTime] = useState(false)
   // These four, like tone above, deliberately start blank rather than
   // preset — see the comment on `tone`.
   const [scriptSource, setScriptSource] = useState('')
@@ -346,19 +345,6 @@ export default function App() {
     setCurrentStep('schedule')
   })
 
-  const suggestTiming = async () => {
-    setSuggestingTime(true)
-    setError('')
-    try {
-      const suggestions = await api.suggestTiming(channelId)
-      setTimings(suggestions.filter(s => !s.error))
-    } catch (e) {
-      setError(e.message)
-    } finally {
-      setSuggestingTime(false)
-    }
-  }
-
   const handleSchedule = () => run(async () => {
     await api.upsertConfig(channelId, {
       videos_per_week: videosPerWeek,
@@ -621,9 +607,6 @@ export default function App() {
               <ScheduleSection
                 videosPerWeek={videosPerWeek} setVideosPerWeek={setVideosPerWeek}
                 timings={timings} setTimings={setTimings}
-                onSuggestTiming={suggestTiming} suggestingTiming={suggestingTime}
-                languagesSaved={completedSteps.includes('languages')}
-                channelId={channelId}
                 languages={languages}
               />
             </StepShell>

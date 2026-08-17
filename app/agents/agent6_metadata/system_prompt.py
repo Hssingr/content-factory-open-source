@@ -157,7 +157,7 @@ def generate_thumbnail_prompt(
     for attempt in range(2):
         try:
             result = call_llm_structured(
-                task="thumbnail_prompt_generation",
+                task="thumbnail_prompt",
                 system_prompt=_THUMBNAIL_PROMPT_SYSTEM_PROMPT,
                 user_message=user_message,
                 schema_name="thumbnail_prompt",
@@ -314,7 +314,7 @@ def generate_platform_metadata(
 
     try:
         result = call_llm_structured(
-            task="platform_metadata_generation",
+            task="platform_metadata",
             system_prompt=_PLATFORM_METADATA_SYSTEM_PROMPT,
             user_message=user_message,
             schema_name="platform_metadata",

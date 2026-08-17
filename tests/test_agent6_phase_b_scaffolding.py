@@ -118,18 +118,18 @@ class SettingsTest(unittest.TestCase):
 
 
 class ModelRoutingTest(unittest.TestCase):
-    def test_thumbnail_prompt_generation_resolves(self) -> None:
-        from app.services.model_routing import resolve_model, MODEL_ROUTING, PRIMARY_MODEL
+    def test_thumbnail_prompt_resolves(self) -> None:
+        from app.services.model_routing import resolve_model, MODEL_ROUTING, WORKHORSE
 
-        self.assertEqual(MODEL_ROUTING["thumbnail_prompt_generation"], PRIMARY_MODEL)
+        self.assertEqual(MODEL_ROUTING["thumbnail_prompt"], WORKHORSE)
         # Does not raise — the whole point of this smoke check.
-        resolve_model("thumbnail_prompt_generation")
+        resolve_model("thumbnail_prompt")
 
-    def test_platform_metadata_generation_resolves(self) -> None:
-        from app.services.model_routing import resolve_model, MODEL_ROUTING, PRIMARY_MODEL
+    def test_platform_metadata_resolves(self) -> None:
+        from app.services.model_routing import resolve_model, MODEL_ROUTING, WORKHORSE
 
-        self.assertEqual(MODEL_ROUTING["platform_metadata_generation"], PRIMARY_MODEL)
-        resolve_model("platform_metadata_generation")
+        self.assertEqual(MODEL_ROUTING["platform_metadata"], WORKHORSE)
+        resolve_model("platform_metadata")
 
 
 class AgentSixPackageSkeletonTest(unittest.TestCase):

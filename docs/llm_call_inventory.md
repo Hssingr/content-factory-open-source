@@ -18,7 +18,6 @@ Audit scope: application Python under `app/`; tests and documentation references
 | C10 | `app/agents/agent2_discovery/system_prompt.py:1336` `generate_native_script` | scripting | Adapt the source script into a target-language/native narration format. | `PRIMARY_MODEL`; UNKNOWN; 8192; `build_native_system_prompt(...)`; schema `native_adaptation_output`. | strict JSON | voice script is indexed by downstream sections, TTS, and validators. **BRITTLE** | once per content/language | adapter retry; caller error handling; no AI rewrite | 4 | silent bad narration or hard TTS failure |
 | C11 | `app/agents/agent2_discovery/system_prompt.py:657` `generate_story_blueprint` | scripting/visuals | Extract the narrative blueprint (hook, turns, payoff, descriptors). | `PRIMARY_MODEL`; UNKNOWN; 4096; `_STORY_BLUEPRINT_SYSTEM_PROMPT`; schema `story_blueprint`. | strict JSON | persisted blueprint drives section generation, Shorts, metadata, and storyboard continuity. **BRITTLE** | once per content/language | adapter retry; deterministic field/count validation | 4 | silent story/visual drift or hard downstream failure |
 | C12 | `app/agents/agent6_metadata/system_prompt.py:277` `generate_platform_metadata` | metadata | Generate platform title, description, hashtags, and YouTube thumbnail text. | `PRIMARY_MODEL`; UNKNOWN; 2048; `_PLATFORM_METADATA_SYSTEM_PROMPT`; schema `platform_metadata`. | strict JSON | metadata fields go through platform limits and publishing APIs. **BRITTLE** | once per content/platform/language (scales with outputs) | adapter retry; returns `None` on exception | 3 | cosmetic/SEO loss or publish rejection |
-| C13 | `app/agents/agent1_setup/system_prompt.py:200` `suggest_publish_timing` | setup | Suggest timezone, weekdays, and publishing hours. | `PRIMARY_MODEL`; UNKNOWN; 256; `_TIMING_SYSTEM_PROMPT`; schema `publish_timing_suggestion`. | strict JSON | days count warning; values persisted as schedule config. **BRITTLE** | once per channel setup | adapter retry; no fallback | 3 | cosmetic/schedule misconfiguration |
 | C14 | `app/agents/agent1_setup/system_prompt.py:597,616` inside `research_channel_ideas` (defined at 521; two calls) | setup | Validate channel concept/config, then produce explanatory research narrative. | `PRIMARY_MODEL` for both tasks; UNKNOWN; 2048 (`channel_concept_validation`) and 8192 (`channel_research`); respective prompts; schemas `channel_concept_validation`, `channel_research_narrative`. | strict JSON | narrative consumes `concept["editable_config"]`; `_merge_research_steps` combines both. **BRITTLE** | once per channel research request (two calls) | adapter retry; no alternate model path | 3 | hard onboarding failure or bad config |
 | C15 | `app/agents/agent1_setup/system_prompt.py:136` `suggest_field` | setup | Suggest one channel configuration field value. | `PRIMARY_MODEL`; UNKNOWN; caller `max_tokens` default 256; `_SYSTEM_PROMPT`; no schema/JSON enforcement. | free text | stripped string is written into channel config; field-specific validation may reject it. | per field/operator interaction (scales with setup interactions) | adapter retry; raises on failure | 3 | cosmetic/bad onboarding config |
 | C16 | `app/agents/agent2_discovery/system_prompt.py:1502` `score_story_for_gate` | discovery | Score a candidate story across gate dimensions. | `PRIMARY_MODEL`; UNKNOWN; 512; `_SINGLE_STORY_SCORING_SYSTEM_PROMPT`; schema `story_gate_scoring`. | strict JSON / classification scores | score dict dimensions are checked and determine candidate acceptance. **BRITTLE** | once per candidate/story (scales with discovery volume) | adapter retry; no quality-rewrite | 2 | silent story selection error |
@@ -43,7 +42,6 @@ Audit scope: application Python under `app/`; tests and documentation references
 ```text
 Agent 1 setup
   suggest_field ───────────────┐
-  suggest_publish_timing ─────┤
   research_channel_ideas ──────┤→ app.services.llm_client
                                │    ├→ Anthropic adapter → messages.create
                                │    └→ OpenAI adapter → chat.completions.create (opt-in)
@@ -80,7 +78,7 @@ Agent 6 metadata
 
 ### Violates “no per-video AI calls”
 
-- C02, C04, C08, C09, C10, C12, C17, and C19 are per-section, per-Short, per-platform, per-language, or failure-driven calls. C01/C03/C07/C11 are per-content calls. These all scale with content volume.
+- C02, C04, C08, C09, C10, C12, C17, and C19 are per-section, per-Short, per-platform, per-language, or failure-driven calls. C01/C03/C07/C11 are per-content calls. These all scale with content volume. C13 was removed in Step 2; schedule timing is now manually editable.
 
 ### Output judged/scored by another LLM
 
@@ -92,7 +90,7 @@ Agent 6 metadata
 
 ### Creative model actively dangerous
 
-- C02, C03, C04, C08, C09, C10, C11, C12, C13, C14, C16, and C17 are strict-schema outputs consumed by brittle Python parsers, validators, enum coercers, field/index lookups, timestamp/media IDs, or publishing APIs. A model that changes format can cause hard crashes, retries, empty content, or silently wrong video. C18/C19 also have a brittle “JSON intended but not schema-enforced” contract.
+- C02, C03, C04, C08, C09, C10, C11, C12, C14, C16, and C17 are strict-schema outputs consumed by brittle Python parsers, validators, enum coercers, field/index lookups, timestamp/media IDs, or publishing APIs. A model that changes format can cause hard crashes, retries, empty content, or silently wrong video. C18/C19 also have a brittle “JSON intended but not schema-enforced” contract.
 
 ### Other notable reliability coupling
 

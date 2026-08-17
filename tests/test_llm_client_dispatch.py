@@ -47,20 +47,20 @@ class CallLlmDispatchTest(unittest.TestCase):
         with patch.multiple(settings, llm_provider="anthropic"), \
              patch.object(anthropic_llm_client, "call_claude", return_value="claude answer") as mock_claude, \
              _poison(openai_llm_client, "call_gpt"):
-            result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_script", model_override="x")
+            result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_episode_script", model_override="x")
 
         self.assertEqual(result, "claude answer")
-        mock_claude.assert_called_once_with("sys", "user", 99, task="short_script", model_override="x")
+        mock_claude.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x", temperature=0.7)
 
     def test_openai_provider_routes_to_the_openai_adapter_only(self) -> None:
         from app.config import settings
         with patch.multiple(settings, llm_provider="openai"), \
              patch.object(openai_llm_client, "call_gpt", return_value="gpt answer") as mock_gpt, \
              _poison(anthropic_llm_client, "call_claude"):
-            result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_script", model_override="x")
+            result = llm_client.call_llm("sys", "user", max_tokens=99, task="short_episode_script", model_override="x")
 
         self.assertEqual(result, "gpt answer")
-        mock_gpt.assert_called_once_with("sys", "user", 99, task="short_script", model_override="x")
+        mock_gpt.assert_called_once_with("sys", "user", 99, task="short_episode_script", model_override="x", temperature=0.7)
 
     def test_unrecognized_provider_raises_without_calling_either_adapter(self) -> None:
         from app.config import settings
@@ -68,7 +68,7 @@ class CallLlmDispatchTest(unittest.TestCase):
              _poison(anthropic_llm_client, "call_claude"), \
              _poison(openai_llm_client, "call_gpt"):
             with self.assertRaises(ValueError) as ctx:
-                llm_client.call_llm("sys", "user", task="short_script")
+                llm_client.call_llm("sys", "user", task="short_episode_script")
 
         self.assertIn("call_llm", str(ctx.exception))
         self.assertIn("bogus", str(ctx.exception))

@@ -181,53 +181,6 @@ def delete_channel(
     channels_service.delete(db, channel_id)
 
 
-@router.post("/{channel_id}/suggest-timing")
-def suggest_timing(
-    channel_id: uuid.UUID,
-    user_id: uuid.UUID = Depends(get_current_user_id),
-    db: Session = Depends(get_db),
-):
-    """Ask Claude to suggest optimal publish days/times for each channel language.
-
-    Requires Section 2 (languages) and Section 4 config (videos_per_week) to be saved first.
-    Returns a list of timing suggestions — one per language — ready to be displayed and edited.
-    """
-    from app.models import ChannelConfig
-    from app.agents.agent1_setup.system_prompt import suggest_publish_timing
-
-    channel = channels_service.get_by_id(db, channel_id)
-    _or_404(channel, channel_id)
-
-    config: ChannelConfig | None = db.get(ChannelConfig, channel_id)
-    vpw = config.videos_per_week if config else 3
-
-    if not channel.languages:
-        raise HTTPException(status_code=400, detail="Save languages first (Section 2)")
-
-    suggestions = []
-    for lang_entry in channel.languages:
-        try:
-            timing = suggest_publish_timing(
-                language=lang_entry.language,
-                niche=channel.niche,
-                videos_per_week=vpw,
-                tone=channel.tone,
-            )
-            suggestions.append({"language": lang_entry.language, **timing})
-        except Exception as exc:
-            suggestions.append({
-                "language": lang_entry.language,
-                "error": str(exc),
-                "timezone": "UTC",
-                "optimal_days": [],
-                "optimal_hour_start": 18,
-                "optimal_hour_end": 20,
-                "shorts_spread_hours": 6,
-            })
-
-    return suggestions
-
-
 @router.get("/{channel_id}/readiness")
 def get_readiness(
     channel_id: uuid.UUID,

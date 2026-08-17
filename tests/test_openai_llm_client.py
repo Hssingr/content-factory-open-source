@@ -80,8 +80,10 @@ def _fake_settings_with_models():
     from app.config import settings
     return patch.multiple(
         settings,
-        openai_primary_model="gpt-test-primary",
-        openai_secondary_model="gpt-test-secondary",
+        openai_specialist_model="gpt-5.5-pro",
+        openai_flagship_model="gpt-5.6-sol",
+        openai_workhorse_model="gpt-test-primary",
+        openai_budget_model="gpt-test-secondary",
     )
 
 
@@ -96,7 +98,7 @@ class CallGptTextRetryTest(unittest.TestCase):
 
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client):
-            result = openai_llm_client.call_gpt("system", "user", task="short_script")
+            result = openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "the real answer")
         self.assertEqual(fake_client.chat.completions.create.call_count, 1)
@@ -110,7 +112,7 @@ class CallGptTextRetryTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
-            result = openai_llm_client.call_gpt("system", "user", task="short_script")
+            result = openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.chat.completions.create.call_count, 2)
@@ -124,7 +126,7 @@ class CallGptTextRetryTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
-            result = openai_llm_client.call_gpt("system", "user", task="short_script")
+            result = openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.chat.completions.create.call_count, 2)
@@ -138,7 +140,7 @@ class CallGptTextRetryTest(unittest.TestCase):
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
             with self.assertRaises(ValueError) as ctx:
-                openai_llm_client.call_gpt("system", "user", task="short_script")
+                openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertIn("no usable text content", str(ctx.exception))
         self.assertEqual(fake_client.chat.completions.create.call_count, openai_llm_client._MAX_RETRIES)
@@ -368,7 +370,7 @@ class ExceptionBackoffShapeTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
-            result = openai_llm_client.call_gpt("system", "user", task="short_script")
+            result = openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "ok")
         self.assertEqual(fake_client.chat.completions.create.call_count, 2)
@@ -383,7 +385,7 @@ class ExceptionBackoffShapeTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
-            result = openai_llm_client.call_gpt("system", "user", task="short_script")
+            result = openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(result, "ok")
         self.assertEqual(fake_client.chat.completions.create.call_count, 2)
@@ -396,7 +398,7 @@ class ExceptionBackoffShapeTest(unittest.TestCase):
              patch.object(openai_llm_client, "_get_client", return_value=fake_client), \
              patch.object(openai_llm_client._time, "sleep"):
             with self.assertRaises(openai.RateLimitError):
-                openai_llm_client.call_gpt("system", "user", task="short_script")
+                openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(fake_client.chat.completions.create.call_count, openai_llm_client._MAX_RETRIES)
 
@@ -407,7 +409,7 @@ class ExceptionBackoffShapeTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client):
             with self.assertRaises(openai.APIConnectionError):
-                openai_llm_client.call_gpt("system", "user", task="short_script")
+                openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(fake_client.chat.completions.create.call_count, 1)
 
@@ -418,7 +420,7 @@ class ExceptionBackoffShapeTest(unittest.TestCase):
         with _fake_settings_with_models(), \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client):
             with self.assertRaises(openai.APIError):
-                openai_llm_client.call_gpt("system", "user", task="short_script")
+                openai_llm_client.call_gpt("system", "user", task="short_episode_script")
 
         self.assertEqual(fake_client.chat.completions.create.call_count, 1)
 
@@ -458,7 +460,7 @@ class ModelResolutionWiringTest(unittest.TestCase):
 
         with patch.object(openai_llm_client, "resolve_model", return_value="gpt-resolved") as mock_resolve, \
              patch.object(openai_llm_client, "_get_client", return_value=fake_client):
-            openai_llm_client.call_gpt("system", "user", max_tokens=50, task="short_script", model_override="x")
+            openai_llm_client.call_gpt("system", "user", max_tokens=50, task="short_episode_script", model_override="x")
 
         mock_resolve.assert_called_once_with("short_script", "x", provider="openai")
         self.assertEqual(fake_client.chat.completions.create.call_args.kwargs["model"], "gpt-resolved")

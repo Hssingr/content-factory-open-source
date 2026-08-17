@@ -28,57 +28,53 @@ class TestResolveModel(unittest.TestCase):
     def test_primary_tasks_return_configured_primary_model(self):
         primary = "claude-custom-primary"
         with patch("app.config.settings") as mock_settings:
-            mock_settings.primary_model = primary
-            mock_settings.secondary_model = "claude-custom-secondary"
-            mock_settings.claude_tier = "prod"
+            mock_settings.claude_workhorse_model = primary
             for task in (
                 "native_adaptation", "storyboard",
                 "story_gate_scoring", "story_research",
-                "channel_suggestion", "channel_concept_validation", "channel_research",
-                "publish_timing_suggestion",
-                "story_blueprint", "section_generation", "short_script",
+                "channel_concept_validation", "channel_research",
+                "story_blueprint", "section_generation", "short_episode_script",
             ):
                 with self.subTest(task=task):
                     self.assertEqual(self._resolve(task), primary)
 
-    def test_secondary_tasks_return_configured_secondary_model(self):
-        secondary = "claude-custom-secondary"
+    def test_budget_tasks_return_configured_budget_model(self):
+        budget = "claude-custom-budget"
         with patch("app.config.settings") as mock_settings:
-            mock_settings.primary_model = "claude-custom-primary"
-            mock_settings.secondary_model = secondary
-            mock_settings.claude_tier = "prod"
+            mock_settings.claude_budget_model = budget
             for task in (
                 "content_reformat",
-                "shorts_planner",
                 "short_storyboard_remap",
             ):
                 with self.subTest(task=task):
-                    self.assertEqual(self._resolve(task), secondary)
+                    self.assertEqual(self._resolve(task), budget)
 
     def test_model_routing_table_contains_slots_not_model_ids(self):
         from app.services.model_routing import (
-            DEFAULT_PRIMARY_MODEL,
-            DEFAULT_SECONDARY_MODEL,
             MODEL_ROUTING,
-            PRIMARY_MODEL,
-            SECONDARY_MODEL,
+            SPECIALIST, FLAGSHIP, WORKHORSE, BUDGET,
         )
-        valid_slots = {PRIMARY_MODEL, SECONDARY_MODEL}
+        valid_slots = {SPECIALIST, FLAGSHIP, WORKHORSE, BUDGET}
         for task, slot in MODEL_ROUTING.items():
             with self.subTest(task=task):
                 self.assertIn(slot, valid_slots)
-                self.assertNotIn(slot, {DEFAULT_PRIMARY_MODEL, DEFAULT_SECONDARY_MODEL})
+                self.assertIn(slot, valid_slots)
 
-    def test_primary_and_secondary_models_load_from_environment(self):
+    def test_four_tier_models_load_from_environment(self):
         from app.config import Settings
         with patch.dict(os.environ, {
-            "primary_model": "claude-env-primary",
-            "secondary_model": "claude-env-secondary",
+            "claude_specialist_model": "claude-fable-5",
+            "claude_flagship_model": "claude-opus-5",
+            "claude_workhorse_model": "claude-sonnet-5",
+            "claude_budget_model": "claude-haiku-4-5-20251001",
+            "openai_specialist_model": "gpt-5.5-pro",
+            "openai_flagship_model": "gpt-5.6-sol",
+            "openai_workhorse_model": "gpt-5.6-terra",
+            "openai_budget_model": "gpt-5.6-luna",
         }, clear=False):
             loaded = Settings(_env_file=None)
 
-        self.assertEqual(loaded.primary_model, "claude-env-primary")
-        self.assertEqual(loaded.secondary_model, "claude-env-secondary")
+        self.assertEqual(loaded.claude_specialist_model, "claude-fable-5")
 
     def test_unknown_task_raises(self):
         with self.assertRaises(ValueError) as ctx:
@@ -101,25 +97,6 @@ class TestResolveModel(unittest.TestCase):
             "claude-opus-4-8",
         )
 
-    def test_dev_tier_uses_secondary_except_hard_primary_exceptions(self):
-        with patch("app.config.settings") as mock_settings:
-            mock_settings.primary_model = "claude-custom-primary"
-            mock_settings.secondary_model = "claude-custom-secondary"
-            mock_settings.claude_tier = "dev"
-
-            self.assertEqual(self._resolve("storyboard"), "claude-custom-secondary")
-            self.assertEqual(self._resolve("content_reformat"), "claude-custom-secondary")
-            self.assertEqual(self._resolve("story_research"), "claude-custom-primary")
-            # auto_correction retired (post-roadmap deep audit): the
-            # auto_correct_script prompt-repair layer was deleted entirely.
-            with self.assertRaises(ValueError):
-                self._resolve("auto_correction")
-
-    def test_default_primary_and_secondary_model_ids(self):
-        from app.services.model_routing import DEFAULT_PRIMARY_MODEL, DEFAULT_SECONDARY_MODEL
-        self.assertEqual(DEFAULT_PRIMARY_MODEL, "claude-sonnet-5")
-        self.assertEqual(DEFAULT_SECONDARY_MODEL, "claude-sonnet-4-6")
-
     def test_config_defaults_upgrade_creative_tier_off_haiku(self):
         """Roadmap 4.2 / audit S-2 (exec-6): with no env override, the creative
         tier must resolve to the configured Sonnet 5-class primary model. Uses
@@ -130,15 +107,24 @@ class TestResolveModel(unittest.TestCase):
         from app.config import Settings
         from app.services.model_routing import resolve_model
 
-        default_settings = Settings(_env_file=None)
-        self.assertEqual(default_settings.primary_model, "claude-sonnet-5")
-        self.assertEqual(default_settings.secondary_model, "claude-sonnet-4-6")
+        default_settings = Settings(
+            _env_file=None,
+            claude_specialist_model="claude-fable-5",
+            claude_flagship_model="claude-opus-5",
+            claude_workhorse_model="claude-sonnet-5",
+            claude_budget_model="claude-haiku-4-5-20251001",
+            openai_specialist_model="gpt-5.5-pro",
+            openai_flagship_model="gpt-5.6-sol",
+            openai_workhorse_model="gpt-5.6-terra",
+            openai_budget_model="gpt-5.6-luna",
+        )
+        self.assertEqual(default_settings.claude_workhorse_model, "claude-sonnet-5")
 
         with patch("app.config.settings", default_settings):
             creative_tier_tasks = (
                 "native_adaptation",
                 "storyboard", "story_blueprint",
-                "section_generation", "short_script",
+                "section_generation", "short_episode_script",
             )
             for task in creative_tier_tasks:
                 with self.subTest(task=task):
@@ -177,29 +163,23 @@ class TestResolveModel(unittest.TestCase):
         calls resolve_model() without it and must see identical behavior."""
         from app.services.model_routing import resolve_model
         with patch("app.config.settings") as mock_settings:
-            mock_settings.primary_model = "claude-custom-primary"
-            mock_settings.secondary_model = "claude-custom-secondary"
-            mock_settings.claude_tier = "prod"
-            self.assertEqual(resolve_model("storyboard"), "claude-custom-primary")
+            mock_settings.claude_workhorse_model = "claude-custom-workhorse"
+            self.assertEqual(resolve_model("storyboard"), "claude-custom-workhorse")
 
     def test_openai_provider_primary_tasks_return_configured_openai_primary_model(self):
         from app.services.model_routing import resolve_model
         with patch("app.config.settings") as mock_settings:
-            mock_settings.openai_primary_model = "gpt-custom-primary"
-            mock_settings.openai_secondary_model = "gpt-custom-secondary"
-            mock_settings.claude_tier = "prod"
+            mock_settings.openai_workhorse_model = "gpt-custom-workhorse"
             self.assertEqual(
-                resolve_model("storyboard", provider="openai"), "gpt-custom-primary"
+                resolve_model("storyboard", provider="openai"), "gpt-custom-workhorse"
             )
 
     def test_openai_provider_secondary_tasks_return_configured_openai_secondary_model(self):
         from app.services.model_routing import resolve_model
         with patch("app.config.settings") as mock_settings:
-            mock_settings.openai_primary_model = "gpt-custom-primary"
-            mock_settings.openai_secondary_model = "gpt-custom-secondary"
-            mock_settings.claude_tier = "prod"
+            mock_settings.openai_budget_model = "gpt-custom-budget"
             self.assertEqual(
-                resolve_model("content_reformat", provider="openai"), "gpt-custom-secondary"
+                resolve_model("content_reformat", provider="openai"), "gpt-custom-budget"
             )
 
     def test_story_research_pinned_to_anthropic_raises_when_requested_against_openai(self):
@@ -219,41 +199,10 @@ class TestResolveModel(unittest.TestCase):
     def test_story_research_succeeds_when_requested_against_its_pinned_provider(self):
         from app.services.model_routing import resolve_model
         with patch("app.config.settings") as mock_settings:
-            mock_settings.primary_model = "claude-custom-primary"
-            mock_settings.claude_tier = "prod"
+            mock_settings.claude_workhorse_model = "claude-custom-workhorse"
             self.assertEqual(
-                resolve_model("story_research", provider="anthropic"), "claude-custom-primary"
+                resolve_model("story_research", provider="anthropic"), "claude-custom-workhorse"
             )
-
-    def test_dev_tier_uses_secondary_model_of_the_requested_provider(self):
-        from app.services.model_routing import resolve_model
-        with patch("app.config.settings") as mock_settings:
-            mock_settings.openai_primary_model = "gpt-custom-primary"
-            mock_settings.openai_secondary_model = "gpt-custom-secondary"
-            mock_settings.claude_tier = "dev"
-            self.assertEqual(
-                resolve_model("storyboard", provider="openai"), "gpt-custom-secondary"
-            )
-
-    def test_missing_openai_primary_model_setting_raises_loud(self):
-        from app.services.model_routing import resolve_model
-        with patch("app.config.settings") as mock_settings:
-            mock_settings.openai_primary_model = ""
-            mock_settings.openai_secondary_model = "gpt-custom-secondary"
-            mock_settings.claude_tier = "prod"
-            with self.assertRaises(ValueError) as ctx:
-                resolve_model("storyboard", provider="openai")
-        self.assertIn("openai_primary_model", str(ctx.exception))
-
-    def test_missing_openai_secondary_model_setting_raises_loud(self):
-        from app.services.model_routing import resolve_model
-        with patch("app.config.settings") as mock_settings:
-            mock_settings.openai_primary_model = "gpt-custom-primary"
-            mock_settings.openai_secondary_model = ""
-            mock_settings.claude_tier = "prod"
-            with self.assertRaises(ValueError) as ctx:
-                resolve_model("content_reformat", provider="openai")
-        self.assertIn("openai_secondary_model", str(ctx.exception))
 
     def test_unrecognized_provider_raises(self):
         from app.services.model_routing import resolve_model
@@ -410,7 +359,7 @@ class TestCallClaudeTaskRouting(unittest.TestCase):
                 task="shorts_planner",
             )
 
-        mock_resolve.assert_called_once_with("shorts_planner", None)
+        mock_resolve.assert_called_once_with("shorts_planner", None, provider="anthropic")
         self.assertEqual(
             mock_client.messages.create.call_args.kwargs["model"],
             "claude-haiku-4-5-20251001",

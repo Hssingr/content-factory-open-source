@@ -11,10 +11,7 @@ Resolution order (highest → lowest precedence):
      against a different provider raises ``ValueError`` rather than
      silently resolving a model ID for the wrong SDK client — see
      ``resolve_model()``'s own docstring.
-  3. Dev override: when ``CLAUDE_TIER=dev`` in the environment, all tasks
-     route to the requested provider's configured secondary model EXCEPT
-     ``story_research`` (web_search tool).
-  4. ``MODEL_ROUTING[task]`` — the production slot table, resolved against
+  3. ``MODEL_ROUTING[task]`` — the production slot table, resolved against
      the requested (or pinned) provider's configured model IDs.
 
 Unknown tasks raise ``ValueError`` immediately (fail-loud, no default fallback).
@@ -33,10 +30,10 @@ adapter for that task no matter what the active provider is).
 
 from app.services.llm_provider_registry import resolve_provider
 
-DEFAULT_PRIMARY_MODEL = "claude-sonnet-5"
-DEFAULT_SECONDARY_MODEL = "claude-sonnet-4-6"
-PRIMARY_MODEL = "primary"
-SECONDARY_MODEL = "secondary"
+SPECIALIST = "specialist"
+FLAGSHIP = "flagship"
+WORKHORSE = "workhorse"
+BUDGET = "budget"
 
 # roadmaps/llm_provider_switch_roadmap.md §5 Option A: a task in this table
 # has only one real implementation, tied to a specific provider's
@@ -54,7 +51,7 @@ def _configured_model(slot: str, provider: str) -> str:
     Raises:
         ValueError: If the resolved setting is unset — e.g. ``LLM_PROVIDER``
             was switched to ``"openai"`` without also setting
-            ``OPENAI_PRIMARY_MODEL``/``OPENAI_SECONDARY_MODEL``.
+            provider-specific tier model environment variables.
             ``Settings.validate_llm_provider()`` (app/config.py) already
             catches this at settings-load time whenever
             ``settings.llm_provider == "openai"``; this is the runtime
@@ -63,20 +60,7 @@ def _configured_model(slot: str, provider: str) -> str:
             ``settings.llm_provider`` is still ``"anthropic"``).
     """
     from app.config import settings
-    if provider == "anthropic":
-        primary_name, secondary_name = "primary_model", "secondary_model"
-    else:
-        primary_name, secondary_name = "openai_primary_model", "openai_secondary_model"
-
-    if slot == PRIMARY_MODEL:
-        setting_name = primary_name
-    elif slot == SECONDARY_MODEL:
-        setting_name = secondary_name
-    else:
-        # Defensive only — every current MODEL_ROUTING entry uses PRIMARY_MODEL
-        # or SECONDARY_MODEL; a hypothetical literal-model-ID table entry
-        # passes straight through with nothing to validate against settings.
-        return slot
+    setting_name = f"{'claude' if provider == 'anthropic' else 'openai'}_{slot}_model"
 
     model = getattr(settings, setting_name)
     if not model:
@@ -90,61 +74,36 @@ def _configured_model(slot: str, provider: str) -> str:
 #         Includes story_research (web_search tool — secondary model does not support it by default).
 #         Includes channel_suggestion (Agent 1 UX — bad suggestions degrade onboarding).
 MODEL_ROUTING: dict[str, str] = {
-    # ── Core generation (primary) ──────────────────────────────────────────
-    # Retired (post-roadmap deep audit): "script_generation" (zero call sites —
-    # section generation uses "section_generation") and "auto_correction" (the
-    # auto_correct_script prompt-repair layer was deleted with it).
-    # Retired (fresh full-system audit §1.3): "revision" — the script-revision
-    # chain was unreachable dead code (no script exists while a validation is
-    # PENDING); Telegram CHANGE is now story-level feedback with no Claude call.
-    "native_adaptation":       PRIMARY_MODEL,
-    "storyboard":              PRIMARY_MODEL,
-    "story_gate_scoring":      PRIMARY_MODEL,  # single-story gate structured call
-    "story_research":          PRIMARY_MODEL,  # uses web_search tool — secondary model does not support it by default
-    "channel_suggestion":      PRIMARY_MODEL,  # Agent 1 UX — poor suggestions harm onboarding quality
-    "channel_concept_validation": PRIMARY_MODEL,  # Agent 1 research-ideas step 1 of 2 — split from
-                                                   # channel_research (two-call reliability redesign) so
-                                                   # the schema Claude must fully satisfy in one forced
-                                                   # tool-use call never again exceeds the
-                                                   # editable_config-only shape that survived both real
-                                                   # production incidents unscathed; channel_research
-                                                   # keeps the narrative/analysis half. Same PRIMARY_MODEL
-                                                   # slot — split is about schema-size reliability, not
-                                                   # cost/quality tier.
-    "channel_research":        PRIMARY_MODEL,  # Agent 1 market-research estimate; nuanced strategy output
-    "publish_timing_suggestion": PRIMARY_MODEL,  # Agent 1 UX — split from channel_suggestion (prompt
-                                                  # engineering audit §2.7) so cost/latency telemetry for
-                                                  # this structured scheduling call doesn't blur with
-                                                  # suggest_field()'s free-text single-value calls; same
-                                                  # slot, no behavior change
-    "story_blueprint":         PRIMARY_MODEL,  # Narrative skeleton — foundation for all sections
-    "section_generation":      PRIMARY_MODEL,  # Creative writing per section
-    "short_script":            PRIMARY_MODEL,  # Standalone short planning: TikTok-optimised episode script
-    "solo_short_script":       PRIMARY_MODEL,  # Solo Short (output_mode="shorts_only"): standalone short
-                                                # episode written directly from source material, no parent,
-                                                # no plan — split from short_script purely so its cost/
-                                                # latency logs don't blur with the child-of-parent path,
-                                                # same PRIMARY_MODEL slot (same convention as
-                                                # publish_timing_suggestion's split from channel_suggestion)
-    "story_synthesis":         PRIMARY_MODEL,  # AI-generated story discovery (script_source="ai_generated"):
-                                                # premise pitch + post-approval expansion — original creative
-                                                # fiction grounded only in channel niche/tone/description
-    "thumbnail_prompt_generation": PRIMARY_MODEL,  # Agent 6 (roadmap: code_report/agent6_metadata_roadmap.md):
-                                                # writes the Flux image prompt for a content's YouTube
-                                                # thumbnail, grounded in story_blueprint + channel visual/image
-                                                # style. Primary tier — a weak prompt directly costs
-                                                # click-through, the same "quality matters" bar as
-                                                # storyboard/story_blueprint.
-    "platform_metadata_generation": PRIMARY_MODEL,  # Agent 6: writes titles/descriptions/hashtags (and,
-                                                # for platform="youtube", thumbnail_text — Check 1 v2
-                                                # decision) for one platform from the content's own script +
-                                                # blueprint. Primary tier — directly affects audience
-                                                # acquisition/SEO, the same bar channel_suggestion already
-                                                # uses ("poor suggestions harm onboarding quality").
-    # ── Fast / cheap (secondary) ─────────────────────────────────────────────
-    "content_reformat":        SECONDARY_MODEL,   # reformatting prose discovery output to JSON
-    "shorts_planner":          SECONDARY_MODEL,   # Standalone short planning: structural planning for Short episodes
-    "short_storyboard_remap":  SECONDARY_MODEL,   # Child short visual remap: remap parent beats to Short narration timing
+    "story_premise": SPECIALIST,
+    "story_synthesis": SPECIALIST,
+    "story_premise_revision": SPECIALIST,
+    "thumbnail_prompt": WORKHORSE,
+    "storyboard": WORKHORSE,
+    "section_generation": WORKHORSE,
+    "solo_short_script": WORKHORSE,
+    "short_episode_script": WORKHORSE,
+    "platform_metadata": WORKHORSE,
+    "field_suggestion": WORKHORSE,
+    "channel_research": WORKHORSE,
+    "channel_concept_validation": WORKHORSE,
+    "native_adaptation": WORKHORSE,
+    "story_blueprint": WORKHORSE,
+    "shorts_planner": WORKHORSE,
+    "story_research": WORKHORSE,
+    "story_gate_scoring": WORKHORSE,
+    "short_storyboard_remap": BUDGET,
+    "content_reformat": BUDGET,
+}
+
+TASK_TEMPERATURES: dict[str, float] = {
+    "story_premise": 1.0, "story_synthesis": 1.0, "story_premise_revision": 0.9,
+    "thumbnail_prompt": 0.9, "storyboard": 0.8, "section_generation": 0.8,
+    "solo_short_script": 0.8, "short_episode_script": 0.7,
+    "platform_metadata": 0.7, "field_suggestion": 0.7,
+    "channel_research": 0.7, "channel_concept_validation": 0.3,
+    "native_adaptation": 0.6, "story_blueprint": 0.5, "shorts_planner": 0.4,
+    "story_research": 0.3, "story_gate_scoring": 0.2,
+    "short_storyboard_remap": 0.1, "content_reformat": 0.0,
 }
 
 
@@ -157,11 +116,7 @@ def resolve_model(task: str, model_override: str | None = None, *, provider: str
          against its pinned provider; a mismatch raises rather than silently
          resolving a model ID that belongs to a different SDK client than the
          one that will actually receive it.
-      3. Dev override: ``CLAUDE_TIER=dev`` → the requested provider's
-         configured secondary model for all tasks except ``story_research``
-         (web_search tool requires the pinned provider's primary model
-         regardless of tier).
-      4. ``MODEL_ROUTING[task]`` — production slot table.
+      3. ``MODEL_ROUTING[task]`` — production slot table.
 
     Args:
         task:           Canonical task key (must be present in MODEL_ROUTING).
@@ -201,15 +156,4 @@ def resolve_model(task: str, model_override: str | None = None, *, provider: str
             f"implementation depends on that provider's own capability), "
             f"but was requested against provider {provider!r}."
         )
-    # Dev tier: cheap iterations on the requested provider's configured
-    # secondary model.
-    # Exception that always uses the requested provider's primary model
-    # regardless of tier:
-    #   story_research — web_search tool is not available on the secondary model by default.
-    # Import settings here (not at module level) so pydantic-settings has already
-    # loaded .env before this call.
-    from app.config import settings
-    _DEV_PRIMARY_MODEL_EXCEPTIONS = {"story_research"}
-    if settings.claude_tier.lower() == "dev" and task not in _DEV_PRIMARY_MODEL_EXCEPTIONS:
-        return _configured_model(SECONDARY_MODEL, provider)
     return _configured_model(MODEL_ROUTING[task], provider)

@@ -1918,7 +1918,7 @@ def generate_short_episode_script(
         )
 
     return call_llm_structured(
-        task="short_script",
+        task="short_episode_script",
         system_prompt=system_prompt,
         user_message=user_message,
         schema_name="short_episode_script_output",

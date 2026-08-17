@@ -21,25 +21,16 @@ class Settings(BaseSettings):
     llm_provider: str = "anthropic"
 
     anthropic_api_key: str = ""
-    # Roadmap 4.2 / audit S-2 (exec-6): both slots are Sonnet-class so no
-    # MODEL_ROUTING task defaults to Haiku anymore. (The SECONDARY_MODEL-tier
-    # quality gate this note originally referenced, script_quality_check, was
-    # itself deleted by the Elimination Mandate — see
-    # code_report/forensic_output_audit_borrasca_run.md D1.1.)
-    primary_model: str = "claude-sonnet-5"
-    secondary_model: str = "claude-sonnet-4-6"
-    # "dev" forces the configured secondary model for every Claude call except hard quality/tool exceptions.
-    # "prod" uses MODEL_ROUTING (the default). Set CLAUDE_TIER=dev in .env during development.
-    claude_tier: str = "prod"
+    claude_specialist_model: str
+    claude_flagship_model: str
+    claude_workhorse_model: str
+    claude_budget_model: str
     elevenlabs_api_key: str = ""
     openai_api_key: str = ""
-    # OpenAI model IDs for the two MODEL_ROUTING slots
-    # (roadmaps/llm_provider_switch_roadmap.md §7 Phase 3 wires these into
-    # resolve_model() when llm_provider="openai"; unread by any runtime code
-    # path as of this Phase 0 groundwork). Left empty by default — required
-    # only once an operator opts into LLM_PROVIDER=openai.
-    openai_primary_model: str = ""
-    openai_secondary_model: str = ""
+    openai_specialist_model: str
+    openai_flagship_model: str
+    openai_workhorse_model: str
+    openai_budget_model: str
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -313,21 +304,19 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_llm_provider(self):
         self.llm_provider = resolve_provider(self.llm_provider)
-        # roadmaps/llm_provider_switch_roadmap.md §7 Phase 3: fail loud at
-        # settings load — not three tasks into a run when the first
-        # openai-routed call finally needs a model ID that was never
-        # configured (model_routing._configured_model()'s own guard is the
-        # runtime backstop; this is the earlier, preferred failure point).
-        if self.llm_provider == "openai":
-            missing = [
-                name for name in ("openai_primary_model", "openai_secondary_model")
-                if not getattr(self, name)
-            ]
-            if missing:
-                raise ValueError(
-                    f"LLM_PROVIDER=openai requires {', '.join(missing)} to be set "
-                    f"(env: {', '.join(n.upper() for n in missing)})"
-                )
+        expected = {
+            "openai_specialist_model": "gpt-5.5-pro",
+            "openai_flagship_model": "gpt-5.6-sol",
+            "openai_workhorse_model": "gpt-5.6-terra",
+            "openai_budget_model": "gpt-5.6-luna",
+            "claude_specialist_model": "claude-fable-5",
+            "claude_flagship_model": "claude-opus-5",
+            "claude_workhorse_model": "claude-sonnet-5",
+            "claude_budget_model": "claude-haiku-4-5-20251001",
+        }
+        stale = [name for name, value in expected.items() if getattr(self, name) != value]
+        if stale:
+            raise ValueError(f"LLM tier model env vars missing or stale: {', '.join(stale)}")
         return self
 
     @model_validator(mode="after")

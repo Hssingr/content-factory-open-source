@@ -1,7 +1,7 @@
 import logging
 import re
 
-from app.services.claude_client import call_claude_structured
+from app.services.llm_client import call_llm_structured
 from app.agents.agent2_discovery.services.story import MAX_SOURCE_EXCERPT_CHARS
 from app.services.script_checks import split_sentences
 
@@ -704,7 +704,7 @@ def generate_story_blueprint(
         f"Story URL: {story.url}\n\n"
         f"Story body:\n{story.body[:MAX_SOURCE_EXCERPT_CHARS]}"
     )
-    result = call_claude_structured(
+    result = call_llm_structured(
         task="story_blueprint",
         system_prompt=_STORY_BLUEPRINT_SYSTEM_PROMPT,
         user_message=user_message,
@@ -1053,7 +1053,7 @@ def generate_section(
             f"midpoint_retention_trap now, as a reveal or counterintuitive fact that "
             f"recontextualizes what the viewer thought they knew so far:\n{midpoint_retention_trap}"
         )
-    result = call_claude_structured(
+    result = call_llm_structured(
         task="section_generation",
         system_prompt=system_prompt,
         user_message=user_message,
@@ -1398,7 +1398,7 @@ def generate_native_script(
     if ctx:
         user_message += f"\nHOOK_CONTEXT:\n{ctx}\n"
     user_message += f"\nSource voice script:\n{voice_script}"
-    return call_claude_structured(
+    return call_llm_structured(
         task="native_adaptation",
         system_prompt=prompt,
         user_message=user_message,
@@ -1506,7 +1506,7 @@ def score_story_for_gate(
 ) -> dict:
     """Score a single candidate story's documentary and visual performance potential.
 
-    Uses ``call_claude_structured`` with a forced tool-use schema so the response is
+    Uses ``call_llm_structured`` with a forced tool-use schema so the response is
     always a flat ``{scores: {dim: int}}`` dict — no prose, no extra keys.
 
     Args:
@@ -1551,7 +1551,7 @@ def score_story_for_gate(
         f"Story body:\n{story.body[:6000]}"
     )
 
-    result = call_claude_structured(
+    result = call_llm_structured(
         task="story_gate_scoring",
         system_prompt=_SINGLE_STORY_SCORING_SYSTEM_PROMPT,
         user_message=user_message,
@@ -1692,7 +1692,7 @@ def generate_shorts_plan(
         f"Blueprint:\n{json.dumps(blueprint, ensure_ascii=False)}\n\n"
         f"Long-form voice script:\n{voice_script}"
     )
-    result = call_claude_structured(
+    result = call_llm_structured(
         task="shorts_planner",
         system_prompt=_SHORTS_PLANNER_SYSTEM_PROMPT,
         user_message=user_message,
@@ -1917,7 +1917,7 @@ def generate_short_episode_script(
         f"{long_voice_script}"
         )
 
-    return call_claude_structured(
+    return call_llm_structured(
         task="short_script",
         system_prompt=system_prompt,
         user_message=user_message,
@@ -2117,7 +2117,7 @@ def generate_solo_short_script(
         f"{story.body[:MAX_SOURCE_EXCERPT_CHARS]}"
     )
 
-    return call_claude_structured(
+    return call_llm_structured(
         task="solo_short_script",
         system_prompt=system_prompt,
         user_message=user_message,

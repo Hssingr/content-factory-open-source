@@ -12,7 +12,7 @@ configured for a language.
 Native-script grammatical agreement now consumes the same
 protagonist_gender value and is covered by the multilingual runtime path.
 
-Only the paid `call_claude_structured` boundary is stubbed. Everything else
+Only the paid `call_llm_structured` boundary is stubbed. Everything else
 (schema, real `generate_story_blueprint()`/`run_audio_generation()`
 functions, the gender-selection helpers, the Pydantic schema, and
 `replace_voices()`) runs for real, per CLAUDE.md §19.1/§19.4.
@@ -67,7 +67,7 @@ class BlueprintSchemaGainedProtagonistGenderTest(unittest.TestCase):
 
 class GenerateStoryBlueprintPropagatesGenderTest(unittest.TestCase):
     """Runtime proof: generate_story_blueprint() (real function) forwards
-    protagonist_gender through untouched — only call_claude_structured stubbed."""
+    protagonist_gender through untouched — only call_llm_structured stubbed."""
 
     def _fake_response(self, **overrides) -> dict:
         base = {
@@ -84,7 +84,7 @@ class GenerateStoryBlueprintPropagatesGenderTest(unittest.TestCase):
 
     def test_protagonist_gender_survives_the_real_function(self):
         with patch.object(
-            agent2_system_prompt, "call_claude_structured",
+            agent2_system_prompt, "call_llm_structured",
             side_effect=lambda **kwargs: self._fake_response(),
         ):
             result = agent2_system_prompt.generate_story_blueprint(_Story(), _Channel())
@@ -93,7 +93,7 @@ class GenerateStoryBlueprintPropagatesGenderTest(unittest.TestCase):
 
     def test_unspecified_is_returned_untouched_normalization_happens_downstream(self):
         with patch.object(
-            agent2_system_prompt, "call_claude_structured",
+            agent2_system_prompt, "call_llm_structured",
             side_effect=lambda **kwargs: self._fake_response(protagonist_gender="unspecified"),
         ):
             result = agent2_system_prompt.generate_story_blueprint(_Story(), _Channel())

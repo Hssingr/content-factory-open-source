@@ -24,7 +24,7 @@ target beat count and logged 100%-invalid-hint-rate segments from
 under-length start_hint/end_hint values. Both prompt rules are tightened
 from soft ("aim for") to explicit requirements with stated rationale.
 
-Only the paid `call_claude_structured`/`call_claude_structured_with_usage`
+Only the paid `call_llm_structured`/`call_llm_structured_with_usage`
 boundaries are stubbed — everything else (schema, message-building,
 continuity-line formatting) is real, per CLAUDE.md §19.1/§19.4.
 """
@@ -102,7 +102,7 @@ class BlueprintSchemaGainedFieldsTest(unittest.TestCase):
 
 class GenerateStoryBlueprintPropagatesNewFieldsTest(unittest.TestCase):
     """Runtime proof: generate_story_blueprint() (real function) forwards
-    both new fields through untouched — only call_claude_structured stubbed."""
+    both new fields through untouched — only call_llm_structured stubbed."""
 
     def _fake_response(self, **overrides) -> dict:
         base = {
@@ -121,7 +121,7 @@ class GenerateStoryBlueprintPropagatesNewFieldsTest(unittest.TestCase):
 
     def test_character_descriptors_and_era_setting_survive_the_real_function(self):
         with patch.object(
-            agent2_system_prompt, "call_claude_structured",
+            agent2_system_prompt, "call_llm_structured",
             side_effect=lambda **kwargs: self._fake_response(),
         ):
             result = agent2_system_prompt.generate_story_blueprint(_Story(), _Channel())
@@ -131,7 +131,7 @@ class GenerateStoryBlueprintPropagatesNewFieldsTest(unittest.TestCase):
 
     def test_empty_character_descriptors_is_tolerated(self):
         with patch.object(
-            agent2_system_prompt, "call_claude_structured",
+            agent2_system_prompt, "call_llm_structured",
             side_effect=lambda **kwargs: self._fake_response(character_descriptors=[], era_setting=""),
         ):
             result = agent2_system_prompt.generate_story_blueprint(_Story(), _Channel())
@@ -256,7 +256,7 @@ class GenerateStoryboardBatchThreadsNewLinesTest(unittest.TestCase):
             captured["user_message"] = kwargs["user_message"]
             return {"beats": []}, {"input_tokens": 10, "output_tokens": 10}
 
-        with patch.object(agent4_system_prompt, "call_claude_structured_with_usage", side_effect=fake_structured):
+        with patch.object(agent4_system_prompt, "call_llm_structured_with_usage", side_effect=fake_structured):
             agent4_system_prompt.generate_storyboard_batch(
                 segment_label="[INTRO]", segment_text="Belisarius marched north.",
                 segment_index=1, segment_count=1, channel=_Channel(),
@@ -336,7 +336,7 @@ class BeatCountAndHintLengthPromptTighteningTest(unittest.TestCase):
             captured["user_message"] = kwargs["user_message"]
             return {"beats": []}, {"input_tokens": 10, "output_tokens": 10}
 
-        with patch.object(agent4_system_prompt, "call_claude_structured_with_usage", side_effect=fake_structured):
+        with patch.object(agent4_system_prompt, "call_llm_structured_with_usage", side_effect=fake_structured):
             agent4_system_prompt.generate_storyboard_batch(
                 segment_label="[INTRO]", segment_text="Belisarius marched north.",
                 segment_index=1, segment_count=1, channel=_Channel(),

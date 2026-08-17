@@ -34,14 +34,14 @@ class TtsNoPauseReviewTest(unittest.TestCase):
 
         self.assertIn("... Then I found", prepared)
         self.assertNotIn("[INTRO]", prepared)
-        self.assertFalse(hasattr(tts, "call_claude"))
+        self.assertFalse(hasattr(tts, "call_llm"))
         self.assertFalse(hasattr(tts, "_review_pause_marker_placement"))
 
     def test_prepare_script_source_has_no_paid_pause_review_task(self) -> None:
         source = inspect.getsource(tts.prepare_script_for_tts)
 
         self.assertIn("_apply_pacing_markers", source)
-        self.assertNotIn("call_claude", source)
+        self.assertNotIn("call_llm", source)
         self.assertNotIn("pause_marker_review", source)
         self.assertNotIn("_review_pause_marker_placement", source)
 

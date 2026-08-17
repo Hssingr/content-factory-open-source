@@ -42,7 +42,7 @@ import uuid as _uuid_module
 
 from app.agents.agent2_discovery.services.story import Story
 from app.models import Channel
-from app.services.claude_client import call_claude_structured
+from app.services.llm_client import call_llm_structured
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +255,7 @@ def generate_story_premise(
         )
 
     try:
-        result = call_claude_structured(
+        result = call_llm_structured(
             task="story_synthesis",
             system_prompt=_STORY_PREMISE_SYSTEM_PROMPT,
             user_message=user_message,
@@ -418,7 +418,7 @@ def revise_story_premise(
     )
 
     try:
-        result = call_claude_structured(
+        result = call_llm_structured(
             task="story_synthesis",
             system_prompt=_STORY_PREMISE_REVISION_SYSTEM_PROMPT,
             user_message=user_message,
@@ -481,7 +481,7 @@ def expand_story_premise(
     )
 
     try:
-        result = call_claude_structured(
+        result = call_llm_structured(
             task="story_synthesis",
             system_prompt=_STORY_EXPANSION_SYSTEM_PROMPT,
             user_message=user_message,

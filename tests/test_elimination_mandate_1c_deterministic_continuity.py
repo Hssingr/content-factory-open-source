@@ -13,7 +13,7 @@ that had nothing real to enrich or validate. This file proves:
 2. ``generate_storyboard_batch()`` threads a plain ``continuity_line`` string
    into the user message — no compaction, no JSON block.
 3. ``split_into_beats()`` threads the same line through to the real Claude
-   boundary, with only ``call_claude_structured_with_usage`` stubbed.
+   boundary, with only ``call_llm_structured_with_usage`` stubbed.
 4. The visual-bible layer, cinematic-prompt enrichment, first15
    enhancement/validation, and the final-prompt re-validation passes are
    genuinely gone — not just unused.
@@ -98,7 +98,7 @@ class TestGenerateStoryboardBatchThreadsContinuityLine(unittest.TestCase):
             captured["user_message"] = kwargs["user_message"]
             return {"beats": []}, {"input_tokens": 10, "output_tokens": 10}
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_structured):
             system_prompt.generate_storyboard_batch(
                 segment_label="[INTRO]",
                 segment_text="Sam hears the sound again.",
@@ -119,7 +119,7 @@ class TestGenerateStoryboardBatchThreadsContinuityLine(unittest.TestCase):
             captured["user_message"] = kwargs["user_message"]
             return {"beats": []}, {"input_tokens": 10, "output_tokens": 10}
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_structured):
             system_prompt.generate_storyboard_batch(
                 segment_label="[INTRO]",
                 segment_text="Sam hears the sound again.",
@@ -165,7 +165,7 @@ class TestSplitIntoBeatsThreadsContinuityLineToRealClaudeBoundary(unittest.TestC
                 {"input_tokens": 10, "output_tokens": 10},
             )
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_structured):
             beats = split_into_beats(
                 voice_script="[INTRO]\nSam hears the sound again tonight",
                 duration_ms=2400,

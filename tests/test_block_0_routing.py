@@ -169,6 +169,108 @@ class TestResolveModel(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._resolve("visual_bible_generation")
 
+    # ── Provider-aware resolution (roadmaps/llm_provider_switch_roadmap.md §7 Phase 3) ──
+
+    def test_default_provider_is_anthropic_when_not_specified(self):
+        """resolve_model()'s provider kwarg defaults to "anthropic" — every
+        pre-Phase-3 caller (and every test above this one in this class)
+        calls resolve_model() without it and must see identical behavior."""
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.primary_model = "claude-custom-primary"
+            mock_settings.secondary_model = "claude-custom-secondary"
+            mock_settings.claude_tier = "prod"
+            self.assertEqual(resolve_model("storyboard"), "claude-custom-primary")
+
+    def test_openai_provider_primary_tasks_return_configured_openai_primary_model(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.openai_primary_model = "gpt-custom-primary"
+            mock_settings.openai_secondary_model = "gpt-custom-secondary"
+            mock_settings.claude_tier = "prod"
+            self.assertEqual(
+                resolve_model("storyboard", provider="openai"), "gpt-custom-primary"
+            )
+
+    def test_openai_provider_secondary_tasks_return_configured_openai_secondary_model(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.openai_primary_model = "gpt-custom-primary"
+            mock_settings.openai_secondary_model = "gpt-custom-secondary"
+            mock_settings.claude_tier = "prod"
+            self.assertEqual(
+                resolve_model("content_reformat", provider="openai"), "gpt-custom-secondary"
+            )
+
+    def test_story_research_pinned_to_anthropic_raises_when_requested_against_openai(self):
+        """§5 Option A: story_research's only implementation (Anthropic's
+        server-side web_search tool) has no OpenAI Chat Completions
+        equivalent — requesting it against provider="openai" must fail
+        loud, never silently resolve an Anthropic model ID for the OpenAI
+        SDK client to choke on."""
+        from app.services.model_routing import resolve_model
+        with self.assertRaises(ValueError) as ctx:
+            resolve_model("story_research", provider="openai")
+        message = str(ctx.exception)
+        self.assertIn("story_research", message)
+        self.assertIn("anthropic", message)
+        self.assertIn("openai", message)
+
+    def test_story_research_succeeds_when_requested_against_its_pinned_provider(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.primary_model = "claude-custom-primary"
+            mock_settings.claude_tier = "prod"
+            self.assertEqual(
+                resolve_model("story_research", provider="anthropic"), "claude-custom-primary"
+            )
+
+    def test_dev_tier_uses_secondary_model_of_the_requested_provider(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.openai_primary_model = "gpt-custom-primary"
+            mock_settings.openai_secondary_model = "gpt-custom-secondary"
+            mock_settings.claude_tier = "dev"
+            self.assertEqual(
+                resolve_model("storyboard", provider="openai"), "gpt-custom-secondary"
+            )
+
+    def test_missing_openai_primary_model_setting_raises_loud(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.openai_primary_model = ""
+            mock_settings.openai_secondary_model = "gpt-custom-secondary"
+            mock_settings.claude_tier = "prod"
+            with self.assertRaises(ValueError) as ctx:
+                resolve_model("storyboard", provider="openai")
+        self.assertIn("openai_primary_model", str(ctx.exception))
+
+    def test_missing_openai_secondary_model_setting_raises_loud(self):
+        from app.services.model_routing import resolve_model
+        with patch("app.config.settings") as mock_settings:
+            mock_settings.openai_primary_model = "gpt-custom-primary"
+            mock_settings.openai_secondary_model = ""
+            mock_settings.claude_tier = "prod"
+            with self.assertRaises(ValueError) as ctx:
+                resolve_model("content_reformat", provider="openai")
+        self.assertIn("openai_secondary_model", str(ctx.exception))
+
+    def test_unrecognized_provider_raises(self):
+        from app.services.model_routing import resolve_model
+        with self.assertRaises(ValueError) as ctx:
+            resolve_model("storyboard", provider="not_a_real_provider")
+        self.assertIn("not_a_real_provider", str(ctx.exception))
+
+    def test_model_override_bypasses_provider_validation_entirely(self):
+        """model_override is checked before provider resolution — an
+        override still works even with a nonsense provider string, exactly
+        as it already bypasses the routing table itself."""
+        from app.services.model_routing import resolve_model
+        self.assertEqual(
+            resolve_model("storyboard", model_override="claude-opus-4-8", provider="not_a_real_provider"),
+            "claude-opus-4-8",
+        )
+
 
 class TestCallClaudeStructured(unittest.TestCase):
     """Unit tests for call_claude_structured() with a mocked Anthropic client."""
@@ -197,14 +299,14 @@ class TestCallClaudeStructured(unittest.TestCase):
         return client
 
     def test_returns_parsed_input_dict(self):
-        from app.services.claude_client import call_claude_structured
+        from app.services.anthropic_llm_client import call_claude_structured
 
         expected = {"beats": [{"order": 0, "visual_intent": "test"}]}
         response = self._make_tool_use_response("storyboard_batch", expected)
         mock_client = self._make_mock_client(response)
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-sonnet-4-6"):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-sonnet-4-6"):
             result = call_claude_structured(
                 task="storyboard",
                 system_prompt="You are a storyboard agent.",
@@ -217,7 +319,7 @@ class TestCallClaudeStructured(unittest.TestCase):
 
     def test_raises_when_no_tool_use_block(self):
         """If Claude returns no tool_use block, raise ValueError."""
-        from app.services.claude_client import call_claude_structured
+        from app.services.anthropic_llm_client import call_claude_structured
 
         text_block = MagicMock()
         text_block.type = "text"
@@ -235,8 +337,8 @@ class TestCallClaudeStructured(unittest.TestCase):
 
         mock_client = self._make_mock_client(response)
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
             with self.assertRaises(ValueError) as ctx:
                 call_claude_structured(
                     task="storyboard",
@@ -250,14 +352,14 @@ class TestCallClaudeStructured(unittest.TestCase):
 
     def test_tool_choice_sent_to_api(self):
         """Verify forced tool-use is set in the API call kwargs."""
-        from app.services.claude_client import call_claude_structured
+        from app.services.anthropic_llm_client import call_claude_structured
 
         expected = {"result": "ok"}
         response = self._make_tool_use_response("my_schema", expected)
         mock_client = self._make_mock_client(response)
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
             call_claude_structured(
                 task="content_reformat",
                 system_prompt="Score candidates.",
@@ -293,14 +395,14 @@ class TestCallClaudeTaskRouting(unittest.TestCase):
         return response
 
     def test_model_forwarded_to_api_create(self):
-        from app.services.claude_client import call_claude
+        from app.services.anthropic_llm_client import call_claude
 
         response = self._make_text_response('{"status": "PASSED", "issues": []}')
         mock_client = MagicMock()
         mock_client.messages.create.return_value = response
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-haiku-4-5-20251001") as mock_resolve:
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-haiku-4-5-20251001") as mock_resolve:
             result = call_claude(
                 "You are a validator.",
                 "Validate this.",
@@ -322,15 +424,15 @@ class TestCallClaudeTaskRouting(unittest.TestCase):
 
     def test_cache_control_applied_on_long_prompt(self):
         """System prompts >800 chars should be sent as a list with cache_control."""
-        from app.services.claude_client import call_claude
+        from app.services.anthropic_llm_client import call_claude
 
         long_prompt = "x" * 801
         response = self._make_text_response("hello")
         mock_client = MagicMock()
         mock_client.messages.create.return_value = response
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
             call_claude(long_prompt, "hi", max_tokens=64, task="telegram_summary")
 
         system_arg = mock_client.messages.create.call_args.kwargs["system"]
@@ -339,15 +441,15 @@ class TestCallClaudeTaskRouting(unittest.TestCase):
 
     def test_short_prompt_not_wrapped(self):
         """System prompts ≤800 chars are passed as a plain string."""
-        from app.services.claude_client import call_claude
+        from app.services.anthropic_llm_client import call_claude
 
         short_prompt = "Short prompt."
         response = self._make_text_response("hello")
         mock_client = MagicMock()
         mock_client.messages.create.return_value = response
 
-        with patch("app.services.claude_client._get_client", return_value=mock_client), \
-             patch("app.services.claude_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=mock_client), \
+             patch("app.services.anthropic_llm_client.resolve_model", return_value="claude-haiku-4-5-20251001"):
             call_claude(short_prompt, "hi", max_tokens=64, task="telegram_summary")
 
         system_arg = mock_client.messages.create.call_args.kwargs["system"]

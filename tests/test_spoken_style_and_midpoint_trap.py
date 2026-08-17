@@ -14,7 +14,7 @@ proves:
      index from the blueprint's suggested_section_count, and the real
      _run_body_section_loop() injects the blueprint's midpoint_retention_trap
      into exactly that one section's Claude call (and no other) — with only
-     the paid call_claude_structured boundary stubbed, never internal logic.
+     the paid call_llm_structured boundary stubbed, never internal logic.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ class TestBlueprintSchemaRequiresMidpointTrap(unittest.TestCase):
 
 class TestGenerateStoryBlueprintPropagatesTrap(unittest.TestCase):
     """Runtime proof: generate_story_blueprint() (real function) forwards the
-    trap field through untouched. Only call_claude_structured is stubbed."""
+    trap field through untouched. Only call_llm_structured is stubbed."""
 
     def test_midpoint_retention_trap_survives_the_real_function(self):
         story = Story(
@@ -93,7 +93,7 @@ class TestGenerateStoryBlueprintPropagatesTrap(unittest.TestCase):
                 "suggested_section_count": 3, "suggested_title": "t",
             }
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             result = system_prompt.generate_story_blueprint(story, channel)
 
         self.assertEqual(
@@ -127,7 +127,7 @@ class TestGenerateSectionInjectsMidpointConstraint(unittest.TestCase):
             captured.update(kwargs)
             return self._section_response()
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             system_prompt.generate_section(
                 label="SECTION 2",
                 story=self._story(),
@@ -148,7 +148,7 @@ class TestGenerateSectionInjectsMidpointConstraint(unittest.TestCase):
             captured.update(kwargs)
             return self._section_response()
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             system_prompt.generate_section(
                 label="SECTION 1",
                 story=self._story(),
@@ -187,7 +187,7 @@ class TestRunBodySectionLoopInjectsTrapOnlyAtMidpoint(unittest.TestCase):
     """Full-chain runtime proof: drives the real _run_body_section_loop()
     (which calls the real _generate_section_once() ->
     _call_section_generation() -> generate_section()) with only
-    call_claude_structured stubbed. Confirms the blueprint's
+    call_llm_structured stubbed. Confirms the blueprint's
     midpoint_retention_trap reaches exactly the section at the computed
     midpoint_body_index and no other."""
 
@@ -226,7 +226,7 @@ class TestRunBodySectionLoopInjectsTrapOnlyAtMidpoint(unittest.TestCase):
                 },
             }
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             scripts._run_body_section_loop(
                 story=story,
                 blueprint=blueprint,

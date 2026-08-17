@@ -48,7 +48,7 @@ from app.agents.agent4_visuals.system_prompt import (
     generate_storyboard_batch,
 )
 from app.models import VideoSection
-from app.services.claude_client import call_claude_structured_with_usage
+from app.services.llm_client import call_llm_structured_with_usage
 from app.agents.agent4_visuals.services.flux_generator import (
     CANONICAL_CHARACTER_DESCRIPTOR_KEY,
     build_no_artifact_clause,
@@ -4583,7 +4583,7 @@ def remap_beats_for_short(
     )
 
     def _run_remap() -> tuple[dict, dict]:
-        return call_claude_structured_with_usage(
+        return call_llm_structured_with_usage(
             task="short_storyboard_remap",
             system_prompt=_SHORT_REMAP_SYSTEM_PROMPT,
             user_message=user_message,

@@ -109,7 +109,7 @@ class ShortRemapReusePoolTest(unittest.TestCase):
                 {"output_tokens": 120},
             )
 
-        with patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call):
+        with patch.object(storyboard, "call_llm_structured_with_usage", side_effect=fake_remap_call):
             beats = remap_beats_for_short(
                 short_content=SimpleNamespace(id=uuid.uuid4()),
                 short_voice_script="Mara checks the hallway clue near the quiet porch.",
@@ -171,7 +171,7 @@ class ShortRemapReusePoolTest(unittest.TestCase):
                 {"output_tokens": 200},
             )
 
-        with patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call):
+        with patch.object(storyboard, "call_llm_structured_with_usage", side_effect=fake_remap_call):
             beats = remap_beats_for_short(
                 short_content=SimpleNamespace(id=uuid.uuid4()),
                 short_voice_script="Mara checks several hallway clues near the quiet porch.",
@@ -253,7 +253,7 @@ class ShortRemapReusePoolTest(unittest.TestCase):
                 {"output_tokens": 120},
             )
 
-        with patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call):
+        with patch.object(storyboard, "call_llm_structured_with_usage", side_effect=fake_remap_call):
             beats = remap_beats_for_short(
                 short_content=SimpleNamespace(id=uuid.uuid4()),
                 short_voice_script="Mara finds the chain hanging open after midnight.",
@@ -306,7 +306,7 @@ class ShortRemapReusePoolTest(unittest.TestCase):
                 {"output_tokens": 120},
             )
 
-        with patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call):
+        with patch.object(storyboard, "call_llm_structured_with_usage", side_effect=fake_remap_call):
             beats = remap_beats_for_short(
                 short_content=SimpleNamespace(id=uuid.uuid4()),
                 short_voice_script="Mara finds the chain hanging open after midnight.",
@@ -365,7 +365,7 @@ class ShortRemapReusePoolTest(unittest.TestCase):
             return real_map(*args, **kwargs)
 
         with (
-            patch.object(storyboard, "call_claude_structured_with_usage", side_effect=fake_remap_call),
+            patch.object(storyboard, "call_llm_structured_with_usage", side_effect=fake_remap_call),
             patch.object(storyboard, "map_storyboard_beats_to_timestamps", side_effect=spy_map),
         ):
             remap_beats_for_short(

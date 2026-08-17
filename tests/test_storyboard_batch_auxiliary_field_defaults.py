@@ -12,7 +12,7 @@ is never read at all, overall_style only feeds one diagnostic log line) — so
 ``_check_shape()`` now only hard-requires ``beats`` and defaults the rest with
 a DEBUG diagnostic instead of raising. Wrong-typed values remain warnings.
 
-Only the paid Claude boundary (``call_claude_structured_with_usage``) is
+Only the paid Claude boundary (``call_llm_structured_with_usage``) is
 stubbed — the real ``generate_storyboard_batch()`` function (including
 ``_check_shape()``) runs unmodified.
 """
@@ -59,7 +59,7 @@ class TestAuxiliaryFieldsDefaultedNotFatal(unittest.TestCase):
         response = {"beats": [_valid_beat(0), _valid_beat(1)]}
         with (
             patch.object(
-                system_prompt, "call_claude_structured_with_usage",
+                system_prompt, "call_llm_structured_with_usage",
                 return_value=(response, {"input_tokens": 100, "output_tokens": 200}),
             ) as fake_call,
             patch.object(system_prompt.logger, "debug") as debug_log,
@@ -102,7 +102,7 @@ class TestAuxiliaryFieldsDefaultedNotFatal(unittest.TestCase):
         }
         with (
             patch.object(
-                system_prompt, "call_claude_structured_with_usage",
+                system_prompt, "call_llm_structured_with_usage",
                 return_value=(response, {"input_tokens": 100, "output_tokens": 200}),
             ) as fake_call,
             patch.object(system_prompt.logger, "warning") as warning_log,
@@ -133,7 +133,7 @@ class TestAuxiliaryFieldsDefaultedNotFatal(unittest.TestCase):
         itself, only on the administrative fields."""
         bad_response = {"storyboard_status": "APPROVED", "overall_style": "x", "global_notes": []}
         with patch.object(
-            system_prompt, "call_claude_structured_with_usage",
+            system_prompt, "call_llm_structured_with_usage",
             return_value=(bad_response, {"input_tokens": 100, "output_tokens": 200}),
         ) as fake_call:
             with self.assertRaises(ValueError) as ctx:
@@ -157,7 +157,7 @@ class TestAuxiliaryFieldsDefaultedNotFatal(unittest.TestCase):
         import json
         response = {"beats": json.dumps([_valid_beat(0)])}
         with patch.object(
-            system_prompt, "call_claude_structured_with_usage",
+            system_prompt, "call_llm_structured_with_usage",
             return_value=(response, {"input_tokens": 100, "output_tokens": 200}),
         ) as fake_call:
             storyboard, _usage, _diag = system_prompt.generate_storyboard_batch(

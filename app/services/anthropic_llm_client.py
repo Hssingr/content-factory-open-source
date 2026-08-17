@@ -167,7 +167,7 @@ def _call_claude_core(
         ``{"input_tokens": int, "output_tokens": int, "cache_read_input_tokens": int}``
         from the last successful attempt.
     """
-    model = resolve_model(task, model_override)
+    model = resolve_model(task, model_override, provider="anthropic")
     system = _make_system(system_prompt)
     cached_prompt = isinstance(system, list)
 
@@ -358,7 +358,7 @@ def call_claude_structured_with_usage(
         anthropic.APIConnectionError: On network or config errors (not retried).
         anthropic.APIError: On any other non-retryable API error.
     """
-    model = resolve_model(task, model_override)
+    model = resolve_model(task, model_override, provider="anthropic")
     system = _make_system(system_prompt)
     cached_prompt = isinstance(system, list)
 
@@ -496,7 +496,7 @@ def call_claude_with_tools(
                     or task is unknown.
         anthropic.APIError: On non-retryable API errors.
     """
-    model = resolve_model(task, model_override)
+    model = resolve_model(task, model_override, provider="anthropic")
     system = _make_system(system_prompt)
 
     logger.info(

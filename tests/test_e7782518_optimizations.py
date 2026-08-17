@@ -29,7 +29,7 @@ class PromptAndBudgetTest(unittest.TestCase):
         )
         with patch.object(
             story_generator,
-            "call_claude_structured",
+            "call_llm_structured",
             side_effect=lambda **kwargs: captured.update(kwargs) or {
                 "title": "A direct title", "body": "A direct premise.",
             },
@@ -52,7 +52,7 @@ class PromptAndBudgetTest(unittest.TestCase):
         channel = SimpleNamespace(niche="history", tone="dramatic")
         with patch.object(
             system_prompt,
-            "call_claude_structured",
+            "call_llm_structured",
             side_effect=lambda **kwargs: captured.update(kwargs) or {"scores": scores},
         ):
             system_prompt.score_story_for_gate(story, channel)
@@ -65,7 +65,7 @@ class PromptAndBudgetTest(unittest.TestCase):
         captured = {}
         with patch.object(
             system_prompt,
-            "call_claude_structured",
+            "call_llm_structured",
             side_effect=lambda **kwargs: captured.update(kwargs) or {"voice_script": "ok"},
         ):
             system_prompt.generate_native_script(
@@ -85,7 +85,7 @@ class PromptAndBudgetTest(unittest.TestCase):
         channel = SimpleNamespace(niche="history", tone="dramatic")
         with patch.object(
             system_prompt,
-            "call_claude_structured",
+            "call_llm_structured",
             side_effect=lambda **kwargs: captured.update(kwargs) or {
                 "script_text": "A section.",
                 "summary": "Summary.",
@@ -126,7 +126,7 @@ class PromptAndBudgetTest(unittest.TestCase):
         }
         with patch.object(
             system_prompt,
-            "call_claude_structured",
+            "call_llm_structured",
             side_effect=lambda **kwargs: captured.update(kwargs) or {
                 "title": "Part 2", "voice_script": "Narration.",
             },

@@ -51,7 +51,7 @@ class ShortsPromptRuntimeTest(unittest.TestCase):
     def test_planner_receives_first_person_and_content_rules(self) -> None:
         response = {"total_parts": 3, "parts": _parts()}
         with patch.object(
-            system_prompt, "call_claude_structured", return_value=response,
+            system_prompt, "call_llm_structured", return_value=response,
         ) as paid_boundary:
             result = system_prompt.generate_shorts_plan(
                 "Complete grounded narration.", {"final_payoff": "The army survives."},
@@ -71,7 +71,7 @@ class ShortsPromptRuntimeTest(unittest.TestCase):
     def test_short_writer_receives_first_person_and_content_rules(self) -> None:
         response = {"title": "The Frozen Route", "voice_script": "I led the army onward."}
         with patch.object(
-            system_prompt, "call_claude_structured", return_value=response,
+            system_prompt, "call_llm_structured", return_value=response,
         ) as paid_boundary:
             result = system_prompt.generate_short_episode_script(
                 part_plan={**_parts()[0], "_total_parts": 3},
@@ -104,7 +104,7 @@ class HistoricalAccuracyPromptRuntimeTest(unittest.TestCase):
             return {"title": "Hannibal Crosses the Alps", "body": "A grounded premise."}
 
         channel = _channel()
-        with patch.object(story_generator, "call_claude_structured", side_effect=fake_boundary):
+        with patch.object(story_generator, "call_llm_structured", side_effect=fake_boundary):
             story_generator.generate_story_premise(channel, "en")
             story_generator.expand_story_premise(
                 "Hannibal crosses the Alps.", channel, "youtube_long", "en",
@@ -128,7 +128,7 @@ class HistoricalAccuracyPromptRuntimeTest(unittest.TestCase):
     def test_expansion_target_is_ceiling_guidance_without_trim_or_retry(self) -> None:
         generated = " ".join(["word"] * 1205)
         with patch.object(
-            story_generator, "call_claude_structured", return_value={"body": generated},
+            story_generator, "call_llm_structured", return_value={"body": generated},
         ) as paid_boundary:
             result = story_generator.expand_story_premise(
                 "Approved premise.", _channel(), "youtube_long", "en",

@@ -59,7 +59,7 @@ Deterministic script checks and script correction run inside Agent 2.
 | Database | PostgreSQL |
 | ORM | SQLAlchemy 2.0 |
 | Migrations | Alembic |
-| AI text/reasoning | Claude API |
+| AI text/reasoning | Claude API (default) or OpenAI API — selected by `LLM_PROVIDER` (§7.1/§7.2, `roadmaps/llm_provider_switch_roadmap.md`) |
 | TTS | ElevenLabs (sole provider — Cartesia support was removed, Phase 0 of `code_report/elevenlabs_audio_design_roadmap.md`) |
 | Transcription | OpenAI Whisper API with word-level timestamps |
 | Image generation | fal.ai Flux Schnell |
@@ -487,7 +487,9 @@ content-factory/
 │   ├── models/
 │   ├── schemas/
 │   ├── services/
-│   │   ├── claude_client.py
+│   │   ├── llm_client.py
+│   │   ├── anthropic_llm_client.py
+│   │   ├── openai_llm_client.py
 │   │   ├── model_routing.py
 │   │   ├── script_checks.py
 │   │   ├── telegram_client.py
@@ -629,31 +631,74 @@ Agent 5 is a render-only consumer, and status is the pickup source of truth):
 
 ## 7. Shared Services Architecture
 
-### 7.1 Claude Client
+### 7.1 LLM Client (Provider Dispatch — Claude / OpenAI)
 
-File:
+**Design record:** `roadmaps/llm_provider_switch_roadmap.md`. The text-LLM
+provider is selectable per deployment via `LLM_PROVIDER` (`"anthropic"`
+default, or `"openai"`) — see §31. Agents never talk to either provider's
+SDK directly; every call goes through one stable, provider-neutral
+interface, which internally dispatches to whichever adapter is active.
+
+Files:
 
 ```text
-app/services/claude_client.py
+app/services/llm_client.py             — the public dispatch interface every agent imports
+app/services/anthropic_llm_client.py   — the Anthropic (Claude) adapter (renamed from claude_client.py; internals unchanged)
+app/services/openai_llm_client.py      — the OpenAI (GPT) adapter
+app/services/llm_provider_registry.py  — pure, dependency-free per-provider capability table
 ```
 
-Responsibilities:
+Public call helpers (defined in `llm_client.py`; agents import from here,
+never from either adapter module directly):
 
-- Own the Anthropic client singleton.
-- Apply retries/backoff.
-- Log every Claude call.
-- Support structured tool-use responses.
-- Support tool/web-search calls where intentionally used.
-- Enforce empty-response guards.
-- Keep prompt transport separate from prompt content.
+```text
+call_llm()
+call_llm_structured()
+call_llm_structured_with_usage()
+call_llm_with_tools()
+```
 
-Public call helpers:
+`call_llm`/`call_llm_structured`/`call_llm_structured_with_usage` read
+`settings.llm_provider` fresh on every call (not cached at import time, so a
+provider switch takes effect without a process restart) and forward to the
+matching adapter's own function
+(`anthropic_llm_client.call_claude()`/`call_claude_structured_with_usage()`
+for `"anthropic"`; `openai_llm_client.call_gpt()`/
+`call_gpt_structured_with_usage()` for `"openai"`).
+
+`call_llm_with_tools()` is the one exception: it **always** dispatches to
+the Anthropic adapter, regardless of `settings.llm_provider`. Its one real
+caller (`task="story_research"`, Agent 2's Reddit-story fetch) depends on
+Anthropic's server-side `web_search` tool, which has no Chat Completions
+equivalent — see `model_routing.py`'s `_PROVIDER_PINNED_TASKS` (§7.2) for
+the matching fail-loud guard if this task is ever requested against the
+wrong provider. A deployment running `LLM_PROVIDER=openai` still needs
+`ANTHROPIC_API_KEY` configured for this one task, or must rely on
+`script_source="ai_generated"` discovery instead (§9.5) — a documented
+dual-key requirement, not a bug.
+
+Each adapter states its own provider identity explicitly when calling
+`model_routing.resolve_model(task, model_override, provider=...)` — never
+inferred from the ambient `settings.llm_provider` — so `anthropic_llm_client.py`
+always resolves a real Anthropic model even when it's invoked via the
+`story_research` pin above while the rest of the pipeline is running against
+OpenAI.
+
+**Anthropic adapter (`anthropic_llm_client.py`) — historically Claude-branded
+internal names, unchanged since the file was renamed:**
 
 ```text
 call_claude()
 call_claude_structured()
+call_claude_structured_with_usage()
 call_claude_with_tools()
+parse_claude_json()
 ```
+
+Responsibilities: own the Anthropic client singleton; apply retries/backoff;
+log every call; support structured tool-use responses; support the
+`web_search` tool; enforce empty-response guards; keep prompt transport
+separate from prompt content.
 
 `call_claude_with_usage()` was removed in Phase 10A-0 as confirmed-dead code
 (zero callers anywhere in the repo) — it duplicated `call_claude()`'s shared
@@ -726,15 +771,40 @@ described — it is generic client-layer protection, unrelated to how any one
 caller's schema is shaped. Runtime proof:
 `tests/test_claude_structured_truncation.py`.
 
+**OpenAI adapter (`openai_llm_client.py`) — implements `call_gpt()`/
+`call_gpt_structured()`/`call_gpt_structured_with_usage()` only; no
+`call_gpt_with_tools()`** (§5's Option A above — `call_llm_with_tools()`
+never reaches this adapter). Reuses the shared `openai_client.get_client()`
+singleton (also used by Agent 3's Whisper transcription — same account key,
+no reason to construct a second `OpenAI(...)` instance). Uses OpenAI's
+regular forced function-calling (`tools=[...]`/`tool_choice=...`), not
+`response_format: {type: "json_schema", strict: true}` — deliberately, so
+every existing `input_schema` (several use `maxItems`/`minItems`, which
+`strict: true` mode restricts) stays reusable without a schema rewrite; see
+`code_report/llm_provider_switch_phase4_schema_audit.md` for the full
+schema-by-schema compatibility audit (finding: every real schema in this
+codebase is clean under this design — zero changes needed). Truncation
+detection mirrors the Anthropic guard above, keyed on
+`finish_reason == "length"` (`llm_provider_registry.PROVIDER_CAPABILITIES`
+is the single source of truth for this value per provider). One genuinely
+new failure mode with no Claude equivalent: a tool call's arguments arrive
+as a raw JSON string (`json.loads(..., strict=False)`, same control-char
+tolerance as `parse_claude_json()`), not an already-parsed dict — malformed
+JSON there raises `ValueError` rather than propagating a decode error.
+
 Rules:
 
-- Agents must never instantiate Anthropic clients directly.
-- Agents must never bypass `claude_client.py`.
-- Every Claude call must include a `task=` key.
+- Agents must never instantiate an `anthropic`/`openai` SDK client directly.
+- Agents must never bypass `llm_client.py` — never import
+  `anthropic_llm_client`/`openai_llm_client` directly from agent code.
+- Every LLM call must include a `task=` key.
 - Every new task key must be added to `app/services/model_routing.py`.
-- Use `call_claude_structured()` when code needs JSON or schema-like output.
-- Use `call_claude_with_tools()` only when tool use is required.
-- Do not put system prompts inside `claude_client.py`.
+- Use `call_llm_structured()` when code needs JSON or schema-like output.
+- Use `call_llm_with_tools()` only when tool use is required (and remember
+  it is Anthropic-only regardless of `LLM_PROVIDER`).
+- Do not put system prompts inside `llm_client.py` or either adapter module.
+- Do not add a second integration point for either provider's SDK — extend
+  the existing adapter, never construct a second client.
 
 ### 7.2 Model Routing
 
@@ -746,10 +816,35 @@ app/services/model_routing.py
 
 Responsibilities:
 
-- Map `task` keys to model IDs.
+- Map `task` keys to model IDs, for whichever provider a call resolves against.
 - Fail loudly on unknown task keys.
 - Centralize model selection.
-- Resolve primary/secondary model slots from `primary_model` and `secondary_model` environment-backed settings.
+- Resolve primary/secondary model slots from the requested provider's own
+  environment-backed settings (`primary_model`/`secondary_model` for
+  `"anthropic"`; `openai_primary_model`/`openai_secondary_model` for
+  `"openai"`).
+
+**Provider-aware resolution (`roadmaps/llm_provider_switch_roadmap.md` §7
+Phase 3):** `resolve_model(task, model_override=None, *, provider="anthropic")`
+— `provider` defaults to `"anthropic"` for backward compatibility with every
+pre-dual-provider caller, but is always passed explicitly by the real
+callers (`anthropic_llm_client.py` passes `provider="anthropic"`,
+`openai_llm_client.py` passes `provider="openai"` — never inferred from
+`settings.llm_provider`, see §7.1 for why). Resolution order: (1)
+`model_override` bypasses everything; (2) a task in `_PROVIDER_PINNED_TASKS`
+(today only `story_research` → `"anthropic"`) must be requested against its
+pinned provider or `resolve_model()` raises — a deliberate fail-loud guard
+against silently resolving a model ID for the wrong SDK client, on top of
+`llm_client.call_llm_with_tools()`'s own unconditional dispatch-level
+hardwiring to the same effect; (3) `CLAUDE_TIER=dev` routes to the
+requested provider's own secondary model (except `story_research`); (4) the
+`MODEL_ROUTING[task]` slot, resolved against the requested provider's
+configured model IDs. `_configured_model(slot, provider)` also fails loud
+(`ValueError`) if the resolved setting is empty — the runtime backstop for
+anything that reaches it with a provider whose model IDs were never
+configured; `Settings.validate_llm_provider()` (`app/config.py`) is the
+earlier, preferred failure point, checked at settings-load time whenever
+`settings.llm_provider == "openai"`.
 
 Rules:
 
@@ -758,8 +853,12 @@ Rules:
 - Model choice is an architecture decision, not a random call-site detail.
 - Cheap/fast tasks should use smaller models only when quality is not degraded.
 - High-quality creative generation, source research, and complex visual storyboard tasks use the configured high-quality model.
+- An adapter must always pass its own identity as `provider=` — never rely
+  on `resolve_model()` inferring it from `settings.llm_provider`.
 
-Current model tier (roadmap 4.2 / audit S-2, exec-6):
+Current model tier (roadmap 4.2 / audit S-2, exec-6 — all Anthropic-specific
+content below is unaffected by the dual-provider work; it describes the
+`"anthropic"` provider's own configured tier):
 
 - `app/config.py`'s `primary_model`/`secondary_model` defaults are both
   Sonnet-class (`"claude-sonnet-5"` / `"claude-sonnet-4-6"`) — no
@@ -3245,8 +3344,8 @@ Full source-material fetch (roadmap 4.1 / audit S-1, exec-2):
   then to **`16384`** (prompt engineering follow-up — see the multi-part
   stories entry below). Unlike the original 4096→8192 bump, 16384 is not an
   unverified guess: Claude Sonnet 5 supports up to 128K output tokens, and
-  since `claude_client.py` never streams (every call goes through the SDK's
-  non-streaming path, `_get_client()`'s `timeout=httpx.Timeout(600.0, ...)`),
+  since `anthropic_llm_client.py` never streams (every call goes through the
+  SDK's non-streaming path, `_get_client()`'s `timeout=httpx.Timeout(600.0, ...)`),
   the real ceiling to respect is the Anthropic SDK's own non-streaming guard
   (raises before sending if it estimates the request would run past ~10
   minutes wall-clock) — 16384 tokens sits comfortably inside that budget at
@@ -10773,13 +10872,13 @@ When asked for prompts:
 - Long stable prompts should benefit from prompt caching.
 - Every system prompt must expose a version identifier.
 - Programmatic outputs should use structured calls.
-- Use `call_claude_structured()` for JSON outputs.
+- Use `call_llm_structured()` for JSON outputs.
 - Validate every response in Python.
 - Do not rely on "please follow the rules" when Python can enforce the rule.
 
 ### 21.2 JSON Output Rules
 
-When Claude returns JSON:
+When the LLM returns JSON (either provider):
 
 - Use strict schemas when possible.
 - Prefer forced tool-use.
@@ -10959,12 +11058,12 @@ Short episode visual remap prompts must:
 
 ---
 
-## 22. Claude Client Usage Rules
+## 22. LLM Client Usage Rules
 
 Allowed pattern:
 
 ```python
-from app.services.claude_client import call_claude_structured
+from app.services.llm_client import call_llm_structured
 from app.services.model_routing import resolve_model
 ```
 
@@ -10973,28 +11072,35 @@ Not allowed:
 ```python
 import anthropic
 client = anthropic.Anthropic(...)
+
+import openai
+client = openai.OpenAI(...)
 ```
 
 Rules:
 
-- All Claude calls must use shared client helpers.
+- All LLM calls must use the shared `llm_client.py` helpers — never import
+  `anthropic_llm_client`/`openai_llm_client` directly from agent code (§7.1).
 - All calls must pass `task=`.
 - `task` keys must exist in `MODEL_ROUTING`.
-- Use `call_claude_structured()` for:
+- Use `call_llm_structured()` for:
   - scoring
   - planning
   - storyboards
   - remaps
   - any JSON output used by code
-- Use `call_claude_with_tools()` only for tool/search use cases.
-- Use `call_claude()` only for free-form text where code does not require structured fields.
+- Use `call_llm_with_tools()` only for tool/search use cases — and remember
+  it always dispatches to the Anthropic adapter regardless of
+  `LLM_PROVIDER` (§7.1/§7.2).
+- Use `call_llm()` only for free-form text where code does not require structured fields.
 - Log prompt length, token usage, elapsed time, and truncation.
-- If a response hits `max_tokens`, log and reduce scope or retry safely.
+- If a response hits the truncation signal (`max_tokens` for Anthropic,
+  `finish_reason="length"` for OpenAI), log and reduce scope or retry safely.
 
 **Free-form-JSON migration (live-canary follow-up):** four functions in
-`app/agents/agent2_discovery/system_prompt.py` used to call `call_claude()` +
-`parse_claude_json()` to produce JSON that code parses/validates
-(`generate_native_script()` — `task=native_adaptation`;
+`app/agents/agent2_discovery/system_prompt.py` used to call `call_claude()`
+(now `call_llm()`) + `parse_claude_json()` to produce JSON that code
+parses/validates (`generate_native_script()` — `task=native_adaptation`;
 `generate_revised_scripts()` — `task=revision`; `assess_script_quality()` —
 `task=script_quality_check`; `generate_short_episode_script()` —
 `task=short_script`) — a direct violation of the "any JSON output used by
@@ -11004,18 +11110,21 @@ rule-cleanup pass"` (i.e. already identified and deliberately deferred by an
 earlier pass). Two real `--confirm` run failures (§7.1's empty-text-block and
 raw-control-character fixes) were both traced to exactly this free-form path,
 on `generate_short_episode_script()` specifically — concrete evidence the
-deferral was no longer free. All four now use `call_claude_structured()`
-with a dedicated `input_schema` (`_NATIVE_ADAPTATION_SCHEMA`,
-`_REVISION_SCHEMA`, `_SCRIPT_QUALITY_SCHEMA`, `_SHORT_EPISODE_SCHEMA`) —
-forced tool-use has neither failure mode: it scans every content block for
-the named `tool_use` block (never assumes `content[0]`), and the SDK
-delivers `block.input` as an already-parsed dict, so there is no markdown-fence
-stripping or JSON parsing of free text at all. `call_claude`/`parse_claude_json`
-are no longer imported in that file. Runtime proof:
-`tests/test_agent2_structured_json_migration.py`. (Historical note:
-`assess_script_quality()` and `_SCRIPT_QUALITY_SCHEMA`, migrated here, were
-later deleted entirely by the Elimination Mandate — §9.3's
-`run_script_quality_gate` entry — not just re-migrated again; this
+deferral was no longer free. All four now use `call_llm_structured()`
+(`call_claude_structured()` at the time this fix shipped, before the Phase 1
+provider-neutral rename) with a dedicated `input_schema`
+(`_NATIVE_ADAPTATION_SCHEMA`, `_REVISION_SCHEMA`, `_SCRIPT_QUALITY_SCHEMA`,
+`_SHORT_EPISODE_SCHEMA`) — forced tool-use has neither failure mode: it
+scans every content block for the named `tool_use` block (never assumes
+`content[0]`), and the Anthropic SDK delivers `block.input` as an
+already-parsed dict, so there is no markdown-fence stripping or JSON parsing
+of free text at all (the OpenAI adapter's own forced function-calling has a
+different, new failure mode here — a raw JSON string, not a pre-parsed dict
+— see §7.1). `call_claude`/`parse_claude_json` are no longer imported in
+that file. Runtime proof: `tests/test_agent2_structured_json_migration.py`.
+(Historical note: `assess_script_quality()` and `_SCRIPT_QUALITY_SCHEMA`,
+migrated here, were later deleted entirely by the Elimination Mandate —
+§9.3's `run_script_quality_gate` entry — not just re-migrated again; this
 structured-call migration history remains accurate for the other three
 functions, which are still live.)
 
@@ -11072,6 +11181,12 @@ Rules:
 - Do not use an expensive model for deterministic checks.
 - Use Python for deterministic checks.
 - `model_override` is allowed only when documented.
+- This tiering is provider-agnostic — a task's high-quality/fast-cheap
+  classification is the same regardless of `LLM_PROVIDER`; only which
+  concrete model ID a tier resolves to differs (`primary_model`/
+  `secondary_model` for `"anthropic"`, `openai_primary_model`/
+  `openai_secondary_model` for `"openai"` — §7.2). A retired task raises
+  `ValueError` for every provider, not just Anthropic.
 
 ---
 
@@ -11429,9 +11544,12 @@ Expected important environment variables:
 ```text
 DATABASE_URL
 REDIS_URL
+LLM_PROVIDER
 ANTHROPIC_API_KEY
 ELEVENLABS_API_KEY
 OPENAI_API_KEY
+OPENAI_PRIMARY_MODEL
+OPENAI_SECONDARY_MODEL
 FAL_KEY
 TELEGRAM_BOT_TOKEN
 TELEGRAM_CHAT_ID
@@ -11443,6 +11561,20 @@ TIKTOK_CLIENT_SECRET
 PUBLIC_BASE_URL
 FRONTEND_BASE_URL
 ```
+
+`LLM_PROVIDER` (`"anthropic"` default | `"openai"`) is the master text-LLM
+provider switch — see §7.1/§7.2 for the full architecture and
+`roadmaps/llm_provider_switch_roadmap.md` for the phased implementation
+record. It is fully wired as of Phase 4 (`llm_client.py` dispatches on it
+for `call_llm`/`call_llm_structured`/`call_llm_structured_with_usage`;
+`call_llm_with_tools` always uses Anthropic regardless of this setting,
+§7.1/§5). `OPENAI_PRIMARY_MODEL`/`OPENAI_SECONDARY_MODEL` are required
+(`Settings.validate_llm_provider()` fails loud at settings load otherwise)
+whenever `LLM_PROVIDER=openai` is set, and are otherwise unread. The
+default remains `LLM_PROVIDER=anthropic` in every existing deployment —
+`openai` is strictly opt-in, and a real cost/quality comparison run by the
+operator (outside Claude Code, CLAUDE.md §19.1) is expected before treating
+it as production-ready for any given task (roadmap §7 Phase 5).
 
 Rules:
 

@@ -3,7 +3,7 @@
 only (stages 1-3: Claude prompt, Flux call, raw validation). No per-language
 overlay, no VideoMetadata write — both are Phase D.
 
-Only the paid boundaries are stubbed: Claude (``call_claude_structured``,
+Only the paid boundaries are stubbed: Claude (``call_llm_structured``,
 patched where ``system_prompt.py`` looks it up — not where it's defined,
 the exact lesson Phase A's patch-target conflict already proved the hard
 way) and the fal.ai call inside ``app.services.flux_client.generate_beat_image``.
@@ -169,7 +169,7 @@ class RealGenerationTest(unittest.TestCase):
             with (
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={"flux_prompt": "a locked door, brass key on the floor, dramatic side light"},
                 ) as claude_stub,
                 patch.object(thumbnail.flux_client, "generate_beat_image") as flux_stub,
@@ -222,7 +222,7 @@ class ValidationRetryDegradeTest(unittest.TestCase):
             with (
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={"flux_prompt": "a dim hallway, single overhead bulb"},
                 ),
                 patch.object(
@@ -245,7 +245,7 @@ class ValidationRetryDegradeTest(unittest.TestCase):
             with (
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={"flux_prompt": "an empty stairwell"},
                 ),
                 patch.object(
@@ -269,7 +269,7 @@ class ValidationRetryDegradeTest(unittest.TestCase):
             with (
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={"flux_prompt": "a rain-slicked street"},
                 ),
                 patch.object(
@@ -325,7 +325,7 @@ class ValidateRawThumbnailTest(unittest.TestCase):
 class ThumbnailPromptRetryFallbackTest(unittest.TestCase):
     def test_clean_first_attempt_used_verbatim_with_clause_appended(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured",
+            system_prompt, "call_llm_structured",
             return_value={"flux_prompt": "a foggy pier at dawn"},
         ) as stub:
             prompt = system_prompt.generate_thumbnail_prompt({"hook": "x"})
@@ -336,7 +336,7 @@ class ThumbnailPromptRetryFallbackTest(unittest.TestCase):
 
     def test_first_attempt_violates_second_is_clean(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured",
+            system_prompt, "call_llm_structured",
             side_effect=[
                 {"flux_prompt": 'a sign that says "DANGER"'},
                 {"flux_prompt": "a cracked warning light on a wall"},
@@ -350,7 +350,7 @@ class ThumbnailPromptRetryFallbackTest(unittest.TestCase):
 
     def test_both_attempts_violate_falls_back_to_safe_template(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured",
+            system_prompt, "call_llm_structured",
             side_effect=[
                 {"flux_prompt": 'a label reading "EVIDENCE"'},
                 {"flux_prompt": 'a banner that says "CLOSED"'},
@@ -364,7 +364,7 @@ class ThumbnailPromptRetryFallbackTest(unittest.TestCase):
 
     def test_claude_exception_both_times_falls_back_without_raising(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured",
+            system_prompt, "call_llm_structured",
             side_effect=RuntimeError("stubbed transport failure"),
         ) as stub:
             prompt = system_prompt.generate_thumbnail_prompt({"hook": "x"})
@@ -374,7 +374,7 @@ class ThumbnailPromptRetryFallbackTest(unittest.TestCase):
 
     def test_empty_blueprint_does_not_raise(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured",
+            system_prompt, "call_llm_structured",
             return_value={"flux_prompt": "a generic dramatic scene"},
         ):
             prompt = system_prompt.generate_thumbnail_prompt(None)

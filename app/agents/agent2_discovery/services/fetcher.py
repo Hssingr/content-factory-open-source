@@ -3,7 +3,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from app.services.claude_client import call_claude, call_claude_with_tools
+from app.services.llm_client import call_llm, call_llm_with_tools
 from app.agents.agent2_discovery.services.story import MAX_SOURCE_EXCERPT_CHARS, Story
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,7 @@ _WEB_SEARCH_TOOL: dict = {"type": "web_search_20250305", "name": "web_search"}
 # 16384 is a justified, not-guessed increase, not a re-run of the same
 # unverified-ceiling risk the original 8192 comment flagged: Claude Sonnet 5
 # supports up to 128K output tokens (per the Anthropic API model reference),
-# and this codebase's Claude client (claude_client.py) never streams — every
+# and this codebase's Claude client (anthropic_llm_client.py) never streams — every
 # call goes through the SDK's non-streaming path under a 600s client
 # timeout. The Anthropic SDK's own non-streaming guard estimates whether a
 # request will exceed roughly 10 minutes wall-clock and raises before
@@ -130,7 +130,7 @@ def fetch_batch(
 ) -> list[Story]:
     """Browse sources and return the single highest-engagement story in one Claude call.
 
-    Runs one ``call_claude_with_tools`` pass (story_research / Sonnet + web_search).
+    Runs one ``call_llm_with_tools`` pass (story_research / Sonnet + web_search).
     Falls back to a reformat pass if Claude returns prose, then to an empty list on failure.
 
     Args:
@@ -178,7 +178,7 @@ def fetch_batch(
         )
 
     try:
-        raw = call_claude_with_tools(
+        raw = call_llm_with_tools(
             _SINGLE_STORY_SYSTEM_PROMPT,
             user_message,
             tools=[_WEB_SEARCH_TOOL],
@@ -204,7 +204,7 @@ def fetch_batch(
     # full verbatim body Claude already wrote isn't lost before reformatting.
     logger.info("Response was not JSON — sending reformat pass...")
     try:
-        reformatted = call_claude(
+        reformatted = call_llm(
             _SINGLE_STORY_REFORMAT_PROMPT,
             f"Story information:\n{raw[:MAX_SOURCE_EXCERPT_CHARS]}",
             max_tokens=_STORY_REFORMAT_MAX_TOKENS,

@@ -3,10 +3,9 @@ import logging
 import re
 import time
 
-from app.services.claude_client import (
-    call_claude,
-    call_claude_structured_with_usage,
-    parse_claude_json,
+from app.services.llm_client import (
+    call_llm,
+    call_llm_structured_with_usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -266,8 +265,8 @@ PROMPT_VERSION = "6.2"  # v6.2: image complexity is emitted as observable image 
                         #        search_query, broad_query, fallback_query, query_style; added
                         #        flux_prompt (rich Flux-optimized generation prompt per beat).
                         # v2.4: score_media_candidates_with_claude migrated to vision-based
-                        #        call_claude_structured (forced tool-use + thumbnail image blocks)
-                        # v2.3: generate_storyboard_batch migrated to call_claude_structured_with_usage
+                        #        call_llm_structured (forced tool-use + thumbnail image blocks)
+                        # v2.3: generate_storyboard_batch migrated to call_llm_structured_with_usage
                         # v2.2: query_style field + 14 banned query patterns
 
 # ── Storyboard Agent prompt ───────────────────────────────────────────────────
@@ -310,7 +309,7 @@ STORYBOARD_SCHEMA_VERSION = "7.3"  # v7.3: replaced the prose-derived complexity
                                    #        stock_video / stock_image overridden to flux_generated
                                    #        by Python until a future release.
                                    # v5.0: beat_intensity + suggested_duration_sec per beat
-                                   # v3.0: forced tool-use schema (call_claude_structured_with_usage)
+                                   # v3.0: forced tool-use schema (call_llm_structured_with_usage)
                                    # v2.5: query_style field
                                    # v2.4: stock_query + broad_query fields
 
@@ -966,7 +965,7 @@ def generate_storyboard_batch(
     """Ask Claude to design the storyboard for ONE narration segment only.
 
     Batched per segment so no single call describes more than ~25 beats.
-    Uses forced tool-use (call_claude_structured_with_usage) for guaranteed
+    Uses forced tool-use (call_llm_structured_with_usage) for guaranteed
     structured output. Each beat's flux_prompt will be used by Flux Schnell
     to generate the actual image — Claude writes the generation prompt here.
 
@@ -1038,7 +1037,7 @@ def generate_storyboard_batch(
         )
 
     def _run(beat_count: int) -> tuple[dict, dict]:
-        return call_claude_structured_with_usage(
+        return call_llm_structured_with_usage(
             task="storyboard",
             system_prompt=_STORYBOARD_SYSTEM_PROMPT,
             user_message=_build_message(beat_count),

@@ -170,7 +170,7 @@ class StoryboardAlignmentPromptTest(unittest.TestCase):
             return {"beats": []}, {"input_tokens": 10, "output_tokens": 10}
 
         with patch.object(
-            system_prompt, "call_claude_structured_with_usage", side_effect=fake_paid_boundary,
+            system_prompt, "call_llm_structured_with_usage", side_effect=fake_paid_boundary,
         ):
             system_prompt.generate_storyboard_batch(
                 "[SECTION 1]", "The narrator hears ice crack beneath the army.",

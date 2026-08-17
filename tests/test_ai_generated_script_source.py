@@ -9,7 +9,7 @@ Covers:
   - Agent 1 executability + activation-readiness niche/tone gate (pure
     functions, no stubbing needed).
   - ``generate_story_premise()``/``expand_story_premise()`` unit behavior
-    with the paid Claude boundary (``call_claude_structured``) stubbed.
+    with the paid Claude boundary (``call_llm_structured``) stubbed.
   - A runtime proof (CLAUDE.md §19.4) driving the real ``run_discovery()``
     and ``generate_parent_source_script()`` chains against a fake DB, with
     only the paid Claude boundaries (``generate_story_premise``,
@@ -159,7 +159,7 @@ class TestGenerateStoryPremise(unittest.TestCase):
     def test_returns_story_on_success(self):
         channel = self._channel()
         with patch.object(
-            story_generator_mod, "call_claude_structured",
+            story_generator_mod, "call_llm_structured",
             return_value={"title": "The Locked Attic", "body": "A short concrete premise about a locked attic."},
         ) as mock_call:
             result = story_generator_mod.generate_story_premise(channel, language="en")
@@ -177,19 +177,19 @@ class TestGenerateStoryPremise(unittest.TestCase):
 
     def test_empty_body_returns_empty_list(self):
         channel = self._channel()
-        with patch.object(story_generator_mod, "call_claude_structured", return_value={"title": "T", "body": ""}):
+        with patch.object(story_generator_mod, "call_llm_structured", return_value={"title": "T", "body": ""}):
             result = story_generator_mod.generate_story_premise(channel, language="en")
         self.assertEqual(result, [])
 
     def test_empty_title_returns_empty_list(self):
         channel = self._channel()
-        with patch.object(story_generator_mod, "call_claude_structured", return_value={"title": "", "body": "Body."}):
+        with patch.object(story_generator_mod, "call_llm_structured", return_value={"title": "", "body": "Body."}):
             result = story_generator_mod.generate_story_premise(channel, language="en")
         self.assertEqual(result, [])
 
     def test_claude_exception_returns_empty_list_never_raises(self):
         channel = self._channel()
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=RuntimeError("boom")):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=RuntimeError("boom")):
             result = story_generator_mod.generate_story_premise(channel, language="en")
         self.assertEqual(result, [])
 
@@ -201,7 +201,7 @@ class TestGenerateStoryPremise(unittest.TestCase):
             captured.update(kwargs)
             return {"title": "New Premise", "body": "A different situation entirely."}
 
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.generate_story_premise(
                 channel, language="en",
                 rejected_stories=[{"title": "Old One", "url": "discovery://x", "feedback": "too similar"}],
@@ -218,7 +218,7 @@ class TestGenerateStoryPremise(unittest.TestCase):
             captured.update(kwargs)
             return {"title": "T", "body": "Body text."}
 
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.generate_story_premise(channel, language="en", rejected_stories=None)
 
         self.assertNotIn("Avoid similar", captured["user_message"])
@@ -226,7 +226,7 @@ class TestGenerateStoryPremise(unittest.TestCase):
     def test_two_calls_generate_unique_urls(self):
         channel = self._channel()
         with patch.object(
-            story_generator_mod, "call_claude_structured",
+            story_generator_mod, "call_llm_structured",
             return_value={"title": "T", "body": "Body text here."},
         ):
             r1 = story_generator_mod.generate_story_premise(channel, language="en")
@@ -239,7 +239,7 @@ class TestGenerateStoryPremise(unittest.TestCase):
         channel = self._channel()
         long_body = " ".join(["word"] * 200)
         with (
-            patch.object(story_generator_mod, "call_claude_structured",
+            patch.object(story_generator_mod, "call_llm_structured",
                          return_value={"title": "T", "body": long_body}),
             self.assertLogs("app.agents.agent2_discovery.services.story_generator", level="WARNING") as log_ctx,
         ):
@@ -258,7 +258,7 @@ class TestExpandStoryPremise(unittest.TestCase):
     def test_returns_expanded_body_on_success(self):
         channel = self._channel()
         expanded_text = "word " * 1300
-        with patch.object(story_generator_mod, "call_claude_structured", return_value={"body": expanded_text}):
+        with patch.object(story_generator_mod, "call_llm_structured", return_value={"body": expanded_text}):
             result = story_generator_mod.expand_story_premise(
                 premise="A short premise.", channel=channel,
                 script_format="youtube_long", language="en",
@@ -273,14 +273,14 @@ class TestExpandStoryPremise(unittest.TestCase):
             captured.update(kwargs)
             return {"body": "expanded"}
 
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.expand_story_premise(
                 premise="p", channel=channel, script_format="youtube_long", language="en",
             )
         self.assertIn("2200 words", captured["user_message"])
 
         captured.clear()
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.expand_story_premise(
                 premise="p", channel=channel, script_format="tiktok", language="en",
             )
@@ -294,7 +294,7 @@ class TestExpandStoryPremise(unittest.TestCase):
             captured.update(kwargs)
             return {"body": "expanded"}
 
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.expand_story_premise(
                 premise="A very specific approved premise about a hollow tree.",
                 channel=channel, script_format="youtube_long", language="en",
@@ -303,7 +303,7 @@ class TestExpandStoryPremise(unittest.TestCase):
 
     def test_empty_body_returns_none(self):
         channel = self._channel()
-        with patch.object(story_generator_mod, "call_claude_structured", return_value={"body": ""}):
+        with patch.object(story_generator_mod, "call_llm_structured", return_value={"body": ""}):
             result = story_generator_mod.expand_story_premise(
                 premise="p", channel=channel, script_format="youtube_long", language="en",
             )
@@ -311,7 +311,7 @@ class TestExpandStoryPremise(unittest.TestCase):
 
     def test_claude_exception_returns_none_never_raises(self):
         channel = self._channel()
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=RuntimeError("boom")):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=RuntimeError("boom")):
             result = story_generator_mod.expand_story_premise(
                 premise="p", channel=channel, script_format="youtube_long", language="en",
             )
@@ -337,7 +337,7 @@ class TestReviseStoryPremise(unittest.TestCase):
             {"role": "operator", "feedback": "Be specific — this is about Hannibal crossing the Alps."},
         ]
         with patch.object(
-            story_generator_mod, "call_claude_structured",
+            story_generator_mod, "call_llm_structured",
             return_value={"title": "Hannibal: Carthage's War Against Rome",
                           "body": "Hannibal leads his army, elephants included, across the Alps to fight Rome."},
         ):
@@ -364,7 +364,7 @@ class TestReviseStoryPremise(unittest.TestCase):
             captured.update(kwargs)
             return {"title": "Hannibal in Rome", "body": "Revised body."}
 
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=fake_call):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=fake_call):
             story_generator_mod.revise_story_premise(channel=channel, language="en", conversation=conversation)
 
         msg = captured["user_message"]
@@ -383,7 +383,7 @@ class TestReviseStoryPremise(unittest.TestCase):
             {"role": "assistant", "title": "T", "body": "B"},
             {"role": "operator", "feedback": "f"},
         ]
-        with patch.object(story_generator_mod, "call_claude_structured", return_value={"title": "", "body": "x"}):
+        with patch.object(story_generator_mod, "call_llm_structured", return_value={"title": "", "body": "x"}):
             result = story_generator_mod.revise_story_premise(channel=channel, language="en", conversation=conversation)
         self.assertIsNone(result)
 
@@ -393,7 +393,7 @@ class TestReviseStoryPremise(unittest.TestCase):
             {"role": "assistant", "title": "T", "body": "B"},
             {"role": "operator", "feedback": "f"},
         ]
-        with patch.object(story_generator_mod, "call_claude_structured", side_effect=RuntimeError("boom")):
+        with patch.object(story_generator_mod, "call_llm_structured", side_effect=RuntimeError("boom")):
             result = story_generator_mod.revise_story_premise(channel=channel, language="en", conversation=conversation)
         self.assertIsNone(result)
 

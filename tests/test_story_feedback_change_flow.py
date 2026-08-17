@@ -112,8 +112,8 @@ class TestStoryFeedbackChangeFlow(unittest.TestCase):
             captured["user_message"] = user_message
             return "not json"  # force the parse to fail after capture
 
-        with patch.object(fetcher, "call_claude_with_tools", side_effect=fake_tools_call), \
-             patch.object(fetcher, "call_claude", return_value="still not json"):
+        with patch.object(fetcher, "call_llm_with_tools", side_effect=fake_tools_call), \
+             patch.object(fetcher, "call_llm", return_value="still not json"):
             fetcher.fetch_batch(
                 [("r/nosleep", "reddit", 1.0)],
                 niche="horror",

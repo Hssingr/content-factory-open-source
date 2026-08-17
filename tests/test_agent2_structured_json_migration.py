@@ -61,7 +61,7 @@ class TestNativeAdaptationUsesStructuredCall(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch("app.services.claude_client._get_client", return_value=fake_client):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=fake_client):
             result = system_prompt.generate_native_script(
                 voice_script="English source script.",
                 target_language="fr",
@@ -107,7 +107,7 @@ class TestShortEpisodeScriptUsesStructuredCall(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch("app.services.claude_client._get_client", return_value=fake_client):
+        with patch("app.services.anthropic_llm_client._get_client", return_value=fake_client):
             result = system_prompt.generate_short_episode_script(
                 part_plan={"part": 3, "_total_parts": 4},
                 long_voice_script="Long form parent script text.",

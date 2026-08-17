@@ -30,7 +30,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.services import claude_client
+from app.services import anthropic_llm_client
 
 
 def _usage(input_tokens=10, output_tokens=10, cache_read=0):
@@ -65,8 +65,8 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "the real short script json")
         self.assertEqual(fake_client.messages.create.call_count, 1)
@@ -80,8 +80,8 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "the real answer")
         self.assertEqual(fake_client.messages.create.call_count, 1)
@@ -95,8 +95,8 @@ class TestBlockScanningReplacesIndexZeroAssumption(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "plain single-block answer")
 
@@ -110,9 +110,9 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.side_effect = [bad_response, good_response]
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client), \
-             patch.object(claude_client._time, "sleep"):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
+             patch.object(anthropic_llm_client._time, "sleep"):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.messages.create.call_count, 2)
@@ -125,9 +125,9 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.side_effect = [bad_response, good_response]
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client), \
-             patch.object(claude_client._time, "sleep"):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
+             patch.object(anthropic_llm_client._time, "sleep"):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "real content")
         self.assertEqual(fake_client.messages.create.call_count, 2)
@@ -142,16 +142,16 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
             usage=_usage(output_tokens=700), stop_reason="end_turn",
         )
         fake_client = MagicMock()
-        fake_client.messages.create.side_effect = [bad_response] * claude_client._MAX_RETRIES
+        fake_client.messages.create.side_effect = [bad_response] * anthropic_llm_client._MAX_RETRIES
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client), \
-             patch.object(claude_client._time, "sleep"):
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
+             patch.object(anthropic_llm_client._time, "sleep"):
             with self.assertRaises(ValueError) as ctx:
-                claude_client.call_claude("system", "user", task="short_script")
+                anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertIn("no usable text block", str(ctx.exception))
         self.assertIn("block_types", str(ctx.exception))
-        self.assertEqual(fake_client.messages.create.call_count, claude_client._MAX_RETRIES)
+        self.assertEqual(fake_client.messages.create.call_count, anthropic_llm_client._MAX_RETRIES)
 
     def test_whitespace_only_text_is_treated_as_unusable_and_retried(self):
         bad_response = SimpleNamespace(content=[_text_block("   ")], usage=_usage(), stop_reason="end_turn")
@@ -161,9 +161,9 @@ class TestNoUsableTextRetriesThenGivesUpWithDiagnostics(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.side_effect = [bad_response, good_response]
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client), \
-             patch.object(claude_client._time, "sleep"):
-            result = claude_client.call_claude("system", "user", task="short_script")
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client), \
+             patch.object(anthropic_llm_client._time, "sleep"):
+            result = anthropic_llm_client.call_claude("system", "user", task="short_script")
 
         self.assertEqual(result, "real content")
 
@@ -179,7 +179,7 @@ class TestParseClaudeJsonToleratesRawControlChars(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError):
             json.loads(raw, strict=True)
 
-        result = claude_client.parse_claude_json(
+        result = anthropic_llm_client.parse_claude_json(
             raw,
             required_keys=["title", "voice_script"],
             type_checks={"title": str, "voice_script": str},
@@ -191,7 +191,7 @@ class TestParseClaudeJsonToleratesRawControlChars(unittest.TestCase):
 
     def test_genuinely_malformed_json_still_raises(self):
         with self.assertRaises(ValueError):
-            claude_client.parse_claude_json("{not json at all", required_keys=["x"])
+            anthropic_llm_client.parse_claude_json("{not json at all", required_keys=["x"])
 
 
 if __name__ == "__main__":

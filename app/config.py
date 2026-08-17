@@ -2,6 +2,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.services.image_model_registry import MODEL_CAPABILITIES, resolve_model_alias
+from app.services.llm_provider_registry import resolve_provider
 
 
 class Settings(BaseSettings):
@@ -9,6 +10,15 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://user:password@localhost:5432/content_factory"
     redis_url: str = "redis://localhost:6379"
+
+    # Master text-LLM provider switch (roadmaps/llm_provider_switch_roadmap.md).
+    # "anthropic" (default) reproduces every existing behavior unchanged.
+    # "openai" is not yet wired into any call path as of this Phase 0
+    # groundwork — setting it today changes nothing until the Phase 1-3
+    # dispatch layer and provider-aware model routing land. See
+    # llm_provider_registry.py for the per-provider capability table this
+    # validates against.
+    llm_provider: str = "anthropic"
 
     anthropic_api_key: str = ""
     # Roadmap 4.2 / audit S-2 (exec-6): both slots are Sonnet-class so no
@@ -23,6 +33,13 @@ class Settings(BaseSettings):
     claude_tier: str = "prod"
     elevenlabs_api_key: str = ""
     openai_api_key: str = ""
+    # OpenAI model IDs for the two MODEL_ROUTING slots
+    # (roadmaps/llm_provider_switch_roadmap.md §7 Phase 3 wires these into
+    # resolve_model() when llm_provider="openai"; unread by any runtime code
+    # path as of this Phase 0 groundwork). Left empty by default — required
+    # only once an operator opts into LLM_PROVIDER=openai.
+    openai_primary_model: str = ""
+    openai_secondary_model: str = ""
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -292,6 +309,26 @@ class Settings(BaseSettings):
     image_routing_default_threshold: int = 2
     image_routing_high_threshold: int = 4
     image_routing_cover_frame_floor: str = "default"
+
+    @model_validator(mode="after")
+    def validate_llm_provider(self):
+        self.llm_provider = resolve_provider(self.llm_provider)
+        # roadmaps/llm_provider_switch_roadmap.md §7 Phase 3: fail loud at
+        # settings load — not three tasks into a run when the first
+        # openai-routed call finally needs a model ID that was never
+        # configured (model_routing._configured_model()'s own guard is the
+        # runtime backstop; this is the earlier, preferred failure point).
+        if self.llm_provider == "openai":
+            missing = [
+                name for name in ("openai_primary_model", "openai_secondary_model")
+                if not getattr(self, name)
+            ]
+            if missing:
+                raise ValueError(
+                    f"LLM_PROVIDER=openai requires {', '.join(missing)} to be set "
+                    f"(env: {', '.join(n.upper() for n in missing)})"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_image_model_bindings(self):

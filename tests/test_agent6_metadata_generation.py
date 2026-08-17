@@ -3,7 +3,7 @@
 platform limits, the per-language thumbnail overlay, and the orchestrator
 that sequences them.
 
-Only the paid boundaries are stubbed: Claude (``call_claude_structured``,
+Only the paid boundaries are stubbed: Claude (``call_llm_structured``,
 patched where each module looks it up) and the fal.ai call inside
 ``app.services.flux_client.generate_beat_image`` (patched at
 ``thumbnail.flux_client``, the exact lesson Phase A's patch-target conflict
@@ -181,7 +181,7 @@ class PlatformMetadataGenerationTest(unittest.TestCase):
             seen_messages[kwargs["user_message"]] = True
             return {"title": "t", "description": "d", "hashtags": [], "thumbnail_text": ""}
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=_fake_call) as stub:
+        with patch.object(system_prompt, "call_llm_structured", side_effect=_fake_call) as stub:
             for platform in ("youtube", "tiktok", "instagram", "facebook"):
                 system_prompt.generate_platform_metadata(
                     platform, "en", "narration text", {"hook": "h"}, niche="n", tone="t",
@@ -204,17 +204,17 @@ class PlatformMetadataGenerationTest(unittest.TestCase):
             captured["message"] = kwargs["user_message"]
             return {"title": "t", "description": "d", "hashtags": [], "thumbnail_text": ""}
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=_fake_call):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=_fake_call):
             system_prompt.generate_platform_metadata("tiktok", "en", "x", {})
         self.assertIn("Request thumbnail_text: no", captured["message"])
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=_fake_call):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=_fake_call):
             system_prompt.generate_platform_metadata("youtube", "en", "x", {})
         self.assertIn("Request thumbnail_text: yes", captured["message"])
 
     def test_transport_failure_returns_none_without_raising(self) -> None:
         with patch.object(
-            system_prompt, "call_claude_structured", side_effect=RuntimeError("boom"),
+            system_prompt, "call_llm_structured", side_effect=RuntimeError("boom"),
         ):
             result = system_prompt.generate_platform_metadata("youtube", "en", "x", {})
         self.assertIsNone(result)
@@ -227,7 +227,7 @@ class PlatformMetadataGenerationTest(unittest.TestCase):
             captured["message"] = kwargs["user_message"]
             return {"title": "t", "description": "d", "hashtags": [], "thumbnail_text": ""}
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=_fake_call):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=_fake_call):
             system_prompt.generate_platform_metadata("youtube", "en", long_script, {})
         self.assertIn(long_script.strip(), captured["message"])
 
@@ -330,7 +330,7 @@ class OrchestratorRowCountAndShapeTest(unittest.TestCase):
 
         with (
             patch.object(
-                system_prompt, "call_claude_structured",
+                system_prompt, "call_llm_structured",
                 side_effect=lambda **kw: {
                     "title": "t", "description": "d", "hashtags": [], "thumbnail_text": "",
                 },
@@ -370,7 +370,7 @@ class OrchestratorRowCountAndShapeTest(unittest.TestCase):
             return {"title": "t", "description": "d", "hashtags": [], "thumbnail_text": "x"}
 
         with (
-            patch.object(system_prompt, "call_claude_structured", side_effect=_fake_call),
+            patch.object(system_prompt, "call_llm_structured", side_effect=_fake_call),
             patch.object(
                 thumbnail.flux_client, "generate_beat_image",
                 side_effect=AssertionError("must not call Flux for a child-of-parent Short"),
@@ -399,7 +399,7 @@ class OrchestratorRowCountAndShapeTest(unittest.TestCase):
 
         with (
             patch.object(
-                system_prompt, "call_claude_structured",
+                system_prompt, "call_llm_structured",
                 return_value={"title": "t", "description": "d", "hashtags": [], "thumbnail_text": ""},
             ),
             patch.object(
@@ -439,7 +439,7 @@ class OrchestratorTimestampsAndLimitsTest(unittest.TestCase):
 
         with (
             patch.object(
-                system_prompt, "call_claude_structured",
+                system_prompt, "call_llm_structured",
                 return_value={
                     "title": "t", "description": "Base description.",
                     "hashtags": [], "thumbnail_text": "",
@@ -472,7 +472,7 @@ class OrchestratorTimestampsAndLimitsTest(unittest.TestCase):
             "thumbnail_text": "",
         }
         with (
-            patch.object(system_prompt, "call_claude_structured", return_value=oversized),
+            patch.object(system_prompt, "call_llm_structured", return_value=oversized),
             patch.object(metadata_orchestrator, "_ensure_base_image", return_value=None),
             self.assertLogs(
                 "app.agents.agent6_metadata.services.platform_limits", level="WARNING",
@@ -505,7 +505,7 @@ class OrchestratorTimestampsAndLimitsTest(unittest.TestCase):
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(metadata_orchestrator.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={
                         "title": "t", "description": "d", "hashtags": [],
                         "thumbnail_text": "way way too many words for one thumbnail overlay",
@@ -543,7 +543,7 @@ class OrchestratorTimestampsAndLimitsTest(unittest.TestCase):
 
         with (
             patch.object(
-                system_prompt, "call_claude_structured",
+                system_prompt, "call_llm_structured",
                 return_value={"title": "t", "description": "d", "hashtags": [], "thumbnail_text": ""},
             ),
             patch.object(metadata_orchestrator, "_ensure_base_image", return_value=None),
@@ -629,7 +629,7 @@ class OrchestratorSequencingAndReuseTest(unittest.TestCase):
                 patch.object(thumbnail.settings, "media_path", tmp),
                 patch.object(metadata_orchestrator.settings, "media_path", tmp),
                 patch.object(
-                    system_prompt, "call_claude_structured",
+                    system_prompt, "call_llm_structured",
                     return_value={
                         "title": "t", "description": "d", "hashtags": [],
                         "thumbnail_text": "Reused Base",

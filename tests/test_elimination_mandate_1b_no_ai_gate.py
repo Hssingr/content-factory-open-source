@@ -26,7 +26,7 @@ class TestRunScriptQualityGateMakesNoClaudeCalls(unittest.TestCase):
     boundary — no assess call, no rewrite call, no global-validation call."""
 
     def _poison_claude_boundary(self):
-        """Patch call_claude_structured to raise if invoked at all — proves
+        """Patch call_llm_structured to raise if invoked at all — proves
         the gate is 100% Claude-free, not just "usually" skips the call."""
         def _raise(*args, **kwargs):
             raise AssertionError(
@@ -35,7 +35,7 @@ class TestRunScriptQualityGateMakesNoClaudeCalls(unittest.TestCase):
                 "was deleted by the Elimination Mandate"
             )
         return unittest.mock.patch.object(
-            system_prompt, "call_claude_structured", side_effect=_raise
+            system_prompt, "call_llm_structured", side_effect=_raise
         )
 
     def test_clean_script_returns_unchanged_with_no_claude_call(self):
@@ -138,7 +138,7 @@ class TestGenerateParentSourceScriptChainMakesNoGateClaudeCalls(unittest.TestCas
     (unmocked) run_script_quality_gate() — only generate_story_blueprint() and
     generate_script_sections() are stubbed, exactly as
     test_roadmap_closeout_fixes.py's own fixture does. If the quality gate
-    still made any Claude call, poisoning call_claude_structured here would
+    still made any Claude call, poisoning call_llm_structured here would
     catch it; the chain completing successfully proves it does not."""
 
     def _fixtures(self):
@@ -223,7 +223,7 @@ class TestGenerateParentSourceScriptChainMakesNoGateClaudeCalls(unittest.TestCas
         with (
             mock_patch.object(script_workflow, "generate_story_blueprint", side_effect=fake_blueprint),
             mock_patch.object(script_workflow, "generate_script_sections", side_effect=fake_sections),
-            mock_patch.object(system_prompt, "call_claude_structured", side_effect=poisoned_structured),
+            mock_patch.object(system_prompt, "call_llm_structured", side_effect=poisoned_structured),
         ):
             # run_script_quality_gate() is NOT mocked — the real function runs.
             voice_script = script_workflow.generate_parent_source_script(content, db)

@@ -1,30 +1,89 @@
-"""Model routing table — maps pipeline tasks to the appropriate Claude model.
+"""Model routing table — maps pipeline tasks to the appropriate model, for
+whichever LLM provider a given call resolves against.
 
 Resolution order (highest → lowest precedence):
   1. Explicit ``model_override`` argument on a call (rare, discouraged).
-  2. Dev override: when ``CLAUDE_TIER=dev`` in the environment, all tasks route to the configured secondary model
-     EXCEPT ``story_research`` (web_search tool).
-  3. ``MODEL_ROUTING[task]`` — the production slot table.
+  2. Provider pin: some tasks are pinned to a fixed provider regardless of
+     what ``provider`` was requested — today only ``story_research``,
+     pinned to ``"anthropic"`` (roadmaps/llm_provider_switch_roadmap.md §5:
+     its only implementation, Anthropic's server-side ``web_search`` tool,
+     has no OpenAI Chat Completions equivalent). Requesting a pinned task
+     against a different provider raises ``ValueError`` rather than
+     silently resolving a model ID for the wrong SDK client — see
+     ``resolve_model()``'s own docstring.
+  3. Dev override: when ``CLAUDE_TIER=dev`` in the environment, all tasks
+     route to the requested provider's configured secondary model EXCEPT
+     ``story_research`` (web_search tool).
+  4. ``MODEL_ROUTING[task]`` — the production slot table, resolved against
+     the requested (or pinned) provider's configured model IDs.
 
 Unknown tasks raise ``ValueError`` immediately (fail-loud, no default fallback).
+
+Every adapter is responsible for stating its own identity explicitly via
+``resolve_model()``'s ``provider`` keyword — ``anthropic_llm_client.py``
+always passes ``provider="anthropic"``, ``openai_llm_client.py`` always
+passes ``provider="openai"``. ``provider`` is never inferred from
+``settings.llm_provider`` inside this module: an adapter's own identity is
+unambiguous regardless of which provider is currently the active default
+(the ``story_research`` pin depends on exactly this — Anthropic must still
+resolve correctly even when ``settings.llm_provider="openai"``, since
+``llm_client.call_llm_with_tools()`` always dispatches to the Anthropic
+adapter for that task no matter what the active provider is).
 """
+
+from app.services.llm_provider_registry import resolve_provider
 
 DEFAULT_PRIMARY_MODEL = "claude-sonnet-5"
 DEFAULT_SECONDARY_MODEL = "claude-sonnet-4-6"
 PRIMARY_MODEL = "primary"
 SECONDARY_MODEL = "secondary"
 
+# roadmaps/llm_provider_switch_roadmap.md §5 Option A: a task in this table
+# has only one real implementation, tied to a specific provider's
+# capability — resolve_model() raises rather than silently resolving a
+# model ID for a provider whose adapter can't actually run the task.
+_PROVIDER_PINNED_TASKS: dict[str, str] = {
+    "story_research": "anthropic",  # server-side web_search tool — no Chat Completions equivalent
+}
 
-def _configured_model(slot: str) -> str:
-    """Resolve a routing-table slot to the operator-configured model ID."""
+
+def _configured_model(slot: str, provider: str) -> str:
+    """Resolve a routing-table slot to the operator-configured model ID for
+    the given (already-validated) provider.
+
+    Raises:
+        ValueError: If the resolved setting is unset — e.g. ``LLM_PROVIDER``
+            was switched to ``"openai"`` without also setting
+            ``OPENAI_PRIMARY_MODEL``/``OPENAI_SECONDARY_MODEL``.
+            ``Settings.validate_llm_provider()`` (app/config.py) already
+            catches this at settings-load time whenever
+            ``settings.llm_provider == "openai"``; this is the runtime
+            backstop for every other path that can reach this function
+            (e.g. an explicit ``provider="openai"`` call while
+            ``settings.llm_provider`` is still ``"anthropic"``).
+    """
     from app.config import settings
-    if slot == PRIMARY_MODEL:
-        return settings.primary_model
-    if slot == SECONDARY_MODEL:
-        return settings.secondary_model
-    return slot
+    if provider == "anthropic":
+        primary_name, secondary_name = "primary_model", "secondary_model"
+    else:
+        primary_name, secondary_name = "openai_primary_model", "openai_secondary_model"
 
-# Keys are canonical task identifiers passed as ``task=`` to call_claude*.
+    if slot == PRIMARY_MODEL:
+        setting_name = primary_name
+    elif slot == SECONDARY_MODEL:
+        setting_name = secondary_name
+    else:
+        # Defensive only — every current MODEL_ROUTING entry uses PRIMARY_MODEL
+        # or SECONDARY_MODEL; a hypothetical literal-model-ID table entry
+        # passes straight through with nothing to validate against settings.
+        return slot
+
+    model = getattr(settings, setting_name)
+    if not model:
+        raise ValueError(f"settings.{setting_name} must be set to resolve a {provider} model")
+    return model
+
+# Keys are canonical task identifiers passed as ``task=`` to call_llm*.
 # Secondary model: cheap/fast tasks — quality checks, scoring, short generations where
 #        output variation is low-stakes or immediately Python-validated.
 # Primary model: every task where generation quality or tool capability matters.
@@ -89,25 +148,41 @@ MODEL_ROUTING: dict[str, str] = {
 }
 
 
-def resolve_model(task: str, model_override: str | None = None) -> str:
-    """Return the Claude model ID for a given pipeline task.
+def resolve_model(task: str, model_override: str | None = None, *, provider: str = "anthropic") -> str:
+    """Return the model ID for a given pipeline task, for the given provider.
 
     Resolution order:
       1. ``model_override`` when set — bypasses the table entirely (discouraged).
-      2. Dev override: ``CLAUDE_TIER=dev`` → configured secondary model for all tasks except ``story_research``
-         (web_search tool requires the configured primary model regardless of tier).
-      3. ``MODEL_ROUTING[task]`` — production slot table.
+      2. Provider pin — a task in ``_PROVIDER_PINNED_TASKS`` must be requested
+         against its pinned provider; a mismatch raises rather than silently
+         resolving a model ID that belongs to a different SDK client than the
+         one that will actually receive it.
+      3. Dev override: ``CLAUDE_TIER=dev`` → the requested provider's
+         configured secondary model for all tasks except ``story_research``
+         (web_search tool requires the pinned provider's primary model
+         regardless of tier).
+      4. ``MODEL_ROUTING[task]`` — production slot table.
 
     Args:
         task:           Canonical task key (must be present in MODEL_ROUTING).
         model_override: Explicit model ID; bypasses routing entirely when set.
                         Use sparingly — prefer the routing table.
+        provider:       Which provider's configured model IDs to resolve
+                        against (``"anthropic"`` or ``"openai"``). Always
+                        passed explicitly by the calling adapter — its own
+                        identity, never inferred from
+                        ``settings.llm_provider`` (see this module's
+                        docstring for why). Defaults to ``"anthropic"`` for
+                        backward compatibility with every pre-Phase-3 caller.
 
     Returns:
-        A Claude model ID string.
+        A model ID string for the resolved provider.
 
     Raises:
-        ValueError: If ``task`` is not in MODEL_ROUTING and no override is given.
+        ValueError: If ``task`` is not in MODEL_ROUTING and no override is
+                    given; if ``provider`` is not a recognized provider key;
+                    or if ``task`` is pinned to a different provider than
+                    the one requested.
     """
     if model_override:
         return model_override
@@ -117,13 +192,24 @@ def resolve_model(task: str, model_override: str | None = None) -> str:
             f"Add it to MODEL_ROUTING in app/services/model_routing.py. "
             f"Known tasks: {sorted(MODEL_ROUTING)}"
         )
-    # Dev tier: cheap iterations on the configured secondary model.
-    # Exception that always uses the configured primary model regardless of tier:
+    provider = resolve_provider(provider)
+    pinned_provider = _PROVIDER_PINNED_TASKS.get(task)
+    if pinned_provider is not None and pinned_provider != provider:
+        raise ValueError(
+            f"Task {task!r} is pinned to provider {pinned_provider!r} "
+            f"(roadmaps/llm_provider_switch_roadmap.md §5 — its only "
+            f"implementation depends on that provider's own capability), "
+            f"but was requested against provider {provider!r}."
+        )
+    # Dev tier: cheap iterations on the requested provider's configured
+    # secondary model.
+    # Exception that always uses the requested provider's primary model
+    # regardless of tier:
     #   story_research — web_search tool is not available on the secondary model by default.
     # Import settings here (not at module level) so pydantic-settings has already
     # loaded .env before this call.
     from app.config import settings
     _DEV_PRIMARY_MODEL_EXCEPTIONS = {"story_research"}
     if settings.claude_tier.lower() == "dev" and task not in _DEV_PRIMARY_MODEL_EXCEPTIONS:
-        return settings.secondary_model
-    return _configured_model(MODEL_ROUTING[task])
+        return _configured_model(SECONDARY_MODEL, provider)
+    return _configured_model(MODEL_ROUTING[task], provider)

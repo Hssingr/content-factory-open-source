@@ -15,7 +15,7 @@ Both task keys are already registered in app.services.model_routing (Phase B).
 import logging
 import re
 
-from app.services.claude_client import call_claude_structured
+from app.services.llm_client import call_llm_structured
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ def generate_thumbnail_prompt(
     raw_prompt = ""
     for attempt in range(2):
         try:
-            result = call_claude_structured(
+            result = call_llm_structured(
                 task="thumbnail_prompt_generation",
                 system_prompt=_THUMBNAIL_PROMPT_SYSTEM_PROMPT,
                 user_message=user_message,
@@ -313,7 +313,7 @@ def generate_platform_metadata(
     )
 
     try:
-        result = call_claude_structured(
+        result = call_llm_structured(
             task="platform_metadata_generation",
             system_prompt=_PLATFORM_METADATA_SYSTEM_PROMPT,
             user_message=user_message,

@@ -42,7 +42,7 @@ _STALE_RECOVERY_MINUTES: dict[str, int] = {
     # generation` Claude calls (up to ~6 languages x 4 platforms = 24, not
     # the two calls an earlier draft of this comment assumed), plus one
     # thumbnail Flux generation. Per-call ceiling with retries: a structured
-    # call (claude_client._MAX_RETRIES=3, _BACKOFF_BASE=2) worst-realistic
+    # call (anthropic_llm_client._MAX_RETRIES=3, _BACKOFF_BASE=2) worst-realistic
     # is roughly 3 attempts + ~7s of backoff sleep — call it ~1.5 min/call
     # generously, so 24 calls ~= 36 min. The thumbnail's queued fal.ai
     # generation plus thumbnail.py's own one-retry convention can add several

@@ -20,7 +20,7 @@ against the 1,200-1,600 spec). This proves:
   5. storyboard._estimate_beat_count() accepts a wpm override, and the real
      split_into_beats() chain picks up a calibrated per-language wpm for its
      diagnostic log when a db is supplied — with only the paid Claude
-     boundary (generate_storyboard_batch's call_claude_structured_with_usage)
+     boundary (generate_storyboard_batch's call_llm_structured_with_usage)
      stubbed, nothing internal.
 """
 
@@ -367,7 +367,7 @@ class TestSplitIntoBeatsUsesCalibratedWpmForDiagnostics(unittest.TestCase):
         def fake_claude(**kwargs):
             return _storyboard_response()
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_claude):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_claude):
             with self.assertLogs(
                 "app.agents.agent4_visuals.subagents.storyboard", level="DEBUG"
             ) as logs:
@@ -396,7 +396,7 @@ class TestSplitIntoBeatsUsesCalibratedWpmForDiagnostics(unittest.TestCase):
         def fake_claude(**kwargs):
             return _storyboard_response()
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_claude):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_claude):
             with self.assertLogs(
                 "app.agents.agent4_visuals.subagents.storyboard", level="DEBUG"
             ) as logs:

@@ -85,7 +85,7 @@ class StoryboardGenerationDiversityConstraintsTest(unittest.TestCase):
             for index, word in enumerate(transcript_words)
         ]
 
-        with patch.object(system_prompt, "call_claude_structured_with_usage", side_effect=fake_claude):
+        with patch.object(system_prompt, "call_llm_structured_with_usage", side_effect=fake_claude):
             beats = split_into_beats(
                 voice_script=script,
                 duration_ms=5000,

@@ -33,7 +33,7 @@ def test_real_shorts_planner_call_receives_cold_open_deletion_test():
     channel = SimpleNamespace(niche="history", tone="tense")
 
     with patch.object(
-        system_prompt, "call_claude_structured", return_value=response,
+        system_prompt, "call_llm_structured", return_value=response,
     ) as paid_boundary:
         result = system_prompt.generate_shorts_plan(
             "A complete long-form narration.", {"hook": "A concrete hook."}, channel,
@@ -65,7 +65,7 @@ def test_real_short_script_call_can_repair_context_dependent_plan_hook():
     voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
     with patch.object(
-        system_prompt, "call_claude_structured", return_value=response,
+        system_prompt, "call_llm_structured", return_value=response,
     ) as paid_boundary:
         result = system_prompt.generate_short_episode_script(
             part_plan=part_plan,
@@ -87,7 +87,7 @@ def test_real_child_short_adaptation_call_preserves_self_contained_cold_open():
     response = {"voice_script": "La menace de l'empereur était bien réelle."}
 
     with patch.object(
-        system_prompt, "call_claude_structured", return_value=response,
+        system_prompt, "call_llm_structured", return_value=response,
     ) as paid_boundary:
         result = system_prompt.generate_native_script(
             voice_script="The emperor's threats weren't hypothetical.",

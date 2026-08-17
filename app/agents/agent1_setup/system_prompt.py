@@ -2,7 +2,7 @@ import json
 import logging
 import re
 
-from app.services.claude_client import call_claude, call_claude_structured
+from app.services.llm_client import call_llm, call_llm_structured
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ PROMPT_VERSION = "1.8"  # v1.8: renamed the "caricature" image_style preset to
                         #        system prompt instructs Claude to include any relevant
                         #        URLs or named sources it knows about. Web search not wired
                         #        yet — references_used is populated from Claude's training
-                        #        knowledge; a future phase will add real call_claude_with_tools
+                        #        knowledge; a future phase will add real call_llm_with_tools
                         #        web search and replace these with live citations.
                         # v1.2: bump when any prompt below changes behaviour
 
@@ -136,7 +136,7 @@ Oct 2024. Long-form (8–15 min) drives higher RPM. Publish Shorts first, then l
 def suggest_field(field: str, context: dict, max_tokens: int = 256) -> str:
     """Return a single AI-generated suggestion for a channel configuration field.
 
-    Delegates to call_claude(). The system prompt exceeds 800 chars so
+    Delegates to call_llm(). The system prompt exceeds 800 chars so
     cache_control: ephemeral is applied automatically.
 
     Args:
@@ -160,7 +160,7 @@ def suggest_field(field: str, context: dict, max_tokens: int = 256) -> str:
         raise ValueError(f"Invalid context for field '{field}'") from exc
 
     user_message = f"Field: {field}\nContext:\n{context_str}"
-    return call_claude(_SYSTEM_PROMPT, user_message, max_tokens=max_tokens, task="channel_suggestion")
+    return call_llm(_SYSTEM_PROMPT, user_message, max_tokens=max_tokens, task="channel_suggestion")
 
 
 # ── Publish timing suggestion ─────────────────────────────────────────────────
@@ -182,6 +182,19 @@ Rules:
 Output format:
 {"timezone":"...","optimal_days":[...],"optimal_hour_start":18,"optimal_hour_end":20,"shorts_spread_hours":6}\
 """
+
+_PUBLISH_TIMING_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "timezone": {"type": "string"},
+        "optimal_days": {"type": "array", "items": {"type": "string"}},
+        "optimal_hour_start": {"type": "integer"},
+        "optimal_hour_end": {"type": "integer"},
+        "shorts_spread_hours": {"type": "integer"},
+    },
+    "required": ["timezone", "optimal_days", "optimal_hour_start", "optimal_hour_end"],
+    "additionalProperties": False,
+}
 
 
 def suggest_publish_timing(
@@ -215,23 +228,12 @@ def suggest_publish_timing(
         f"Videos per week: {videos_per_week}\n\n"
         "Return the optimal publish schedule JSON."
     )
-    data = call_claude_structured(
+    data = call_llm_structured(
         task="publish_timing_suggestion",
         system_prompt=_TIMING_SYSTEM_PROMPT,
         user_message=user_message,
         schema_name="publish_timing_suggestion",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "timezone": {"type": "string"},
-                "optimal_days": {"type": "array", "items": {"type": "string"}},
-                "optimal_hour_start": {"type": "integer"},
-                "optimal_hour_end": {"type": "integer"},
-                "shorts_spread_hours": {"type": "integer"},
-            },
-            "required": ["timezone", "optimal_days", "optimal_hour_start", "optimal_hour_end"],
-            "additionalProperties": False,
-        },
+        input_schema=_PUBLISH_TIMING_SCHEMA,
         max_tokens=256,
     )
 
@@ -592,7 +594,7 @@ def research_channel_ideas(
         "target_platforms": target_platforms or [],
         "pipeline_constraints": pipeline_constraints,
     }, ensure_ascii=False, indent=2)
-    concept = call_claude_structured(
+    concept = call_llm_structured(
         task="channel_concept_validation",
         system_prompt=_CONCEPT_VALIDATION_SYSTEM_PROMPT,
         user_message=concept_user_message,
@@ -611,7 +613,7 @@ def research_channel_ideas(
         "description_issues": concept.get("description_issues", []),
         "assumption_note": concept.get("assumption_note"),
     }, ensure_ascii=False, indent=2)
-    narrative = call_claude_structured(
+    narrative = call_llm_structured(
         task="channel_research",
         system_prompt=_RESEARCH_NARRATIVE_SYSTEM_PROMPT,
         user_message=narrative_user_message,

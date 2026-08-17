@@ -10,7 +10,7 @@ monotone. This file proves the replacements: exactly one Claude call per
 section/Short regardless of MAJOR findings, and that findings are logged as
 telemetry only, never trigger a second generation call.
 
-Only the paid Claude boundary (``system_prompt.call_claude_structured``) is
+Only the paid Claude boundary (``system_prompt.call_llm_structured``) is
 stubbed — the real ``_generate_section_once()``, ``_run_body_section_loop()``,
 ``generate_script_sections()``, and ``_generate_short_script()`` functions run
 unmodified, including their real deterministic checks.
@@ -65,7 +65,7 @@ class TestSectionGenerationNeverRetries(unittest.TestCase):
             calls["n"] += 1
             return _section_payload(bad_text.strip() + ".")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             result = scripts._generate_section_once(
                 label="INTRO",
                 story=_story(),
@@ -92,7 +92,7 @@ class TestSectionGenerationNeverRetries(unittest.TestCase):
             calls["n"] += 1
             raise RuntimeError("simulated API failure")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             result = scripts._generate_section_once(
                 label="INTRO",
                 story=_story(),
@@ -140,7 +140,7 @@ class TestGenerateScriptSectionsNoNarrativeRetry(unittest.TestCase):
 
         channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             scripts.generate_script_sections(
                 story=_story(),
                 blueprint=blueprint,
@@ -181,7 +181,7 @@ class TestGenerateScriptSectionsNoNarrativeRetry(unittest.TestCase):
 
         channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured), \
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured), \
              self.assertLogs("app.agents.agent2_discovery.services.scripts", level="WARNING") as log_ctx:
             result = scripts.generate_script_sections(
                 story=_story(),
@@ -224,7 +224,7 @@ class TestShortScriptGenerationNeverRetries(unittest.TestCase):
 
         channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured), \
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured), \
              self.assertLogs("app.agents.agent2_discovery.services.scripts", level="WARNING") as log_ctx:
             result = scripts._generate_short_script(
                 part_plan={"part": 1, "_total_parts": 4},
@@ -261,7 +261,7 @@ class TestShortScriptGenerationNeverRetries(unittest.TestCase):
 
         channel_voice = SimpleNamespace(tts_model="eleven_v3", provider="elevenlabs")
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             result = scripts._generate_short_script(
                 part_plan={"part": 1, "_total_parts": 1},
                 part_n=1,

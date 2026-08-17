@@ -17,9 +17,9 @@ editable_config.
 
 No live API calls (CLAUDE.md §19.1): `_merge_research_steps()` is tested as
 a pure function with hand-built dicts (no Claude call at all); the
-orchestration tests patch `system_prompt.call_claude_structured` directly
+orchestration tests patch `system_prompt.call_llm_structured` directly
 (the same level `scripts/smoke_agent1_research_ideas.py` mocks at) since the
-generic `call_claude_structured()` truncation/shape behavior is already
+generic `call_llm_structured()` truncation/shape behavior is already
 covered by `tests/test_claude_structured_truncation.py` — this file tests
 research_channel_ideas()'s own sequencing/merge logic, not the shared client.
 """
@@ -141,7 +141,7 @@ class MergeResearchStepsTest(unittest.TestCase):
 class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
     """research_channel_ideas() calls step 1 then step 2, in order, and wires
     step 1's output into step 2's input context — patches
-    system_prompt.call_claude_structured directly (same boundary
+    system_prompt.call_llm_structured directly (same boundary
     scripts/smoke_agent1_research_ideas.py mocks at)."""
 
     def _stub(self, concept_response: dict, narrative_response: dict):
@@ -157,7 +157,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
 
     def test_calls_both_steps_in_order_with_correct_task_keys(self) -> None:
         calls, fake = self._stub(_concept(), _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             result = system_prompt.research_channel_ideas("A channel about old films", mode="validate")
 
         self.assertEqual(len(calls), 2)
@@ -170,7 +170,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
     def test_step2_receives_step1_finalized_editable_config(self) -> None:
         concept_response = _concept(editable_config={"channel_name": "Distinct Name For This Test"})
         calls, fake = self._stub(concept_response, _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             system_prompt.research_channel_ideas("desc", mode="validate")
 
         step2_context = json.loads(calls[1]["user_message"])
@@ -209,7 +209,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
 
     def test_explore_mode_empty_description_reaches_step1_as_synthetic_brief(self) -> None:
         calls, fake = self._stub(_concept(), _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             system_prompt.research_channel_ideas("", mode="explore")
 
         step1_context = json.loads(calls[0]["user_message"])
@@ -224,7 +224,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
         Discovery shipped) that manufactured a hard constraint pushing every
         recommendation toward reddit regardless of concept fit."""
         calls, fake = self._stub(_concept(), _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             system_prompt.research_channel_ideas("A channel idea", mode="validate")
 
         step1_context = json.loads(calls[0]["user_message"])
@@ -240,7 +240,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
         stories", pre-committing every explore-mode proposal to
         reddit-shaped niches before step 1 could judge genuine fit."""
         calls, fake = self._stub(_concept(), _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             system_prompt.research_channel_ideas("", mode="explore")
 
         step1_context = json.loads(calls[0]["user_message"])
@@ -259,7 +259,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
         context or framed as "not executable yet" in the prompt — the same
         false-constraint bug class, just on a different field."""
         calls, fake = self._stub(_concept(), _narrative())
-        with patch.object(system_prompt, "call_claude_structured", fake):
+        with patch.object(system_prompt, "call_llm_structured", fake):
             system_prompt.research_channel_ideas("A channel idea", mode="validate")
 
         step1_context = json.loads(calls[0]["user_message"])
@@ -276,7 +276,7 @@ class ResearchChannelIdeasOrchestrationTest(unittest.TestCase):
         def fail_if_called(**kwargs):
             raise AssertionError("Claude must not be called for an empty validate-mode description")
 
-        with patch.object(system_prompt, "call_claude_structured", fail_if_called):
+        with patch.object(system_prompt, "call_llm_structured", fail_if_called):
             with self.assertRaises(ValueError):
                 system_prompt.research_channel_ideas("   ", mode="validate")
 

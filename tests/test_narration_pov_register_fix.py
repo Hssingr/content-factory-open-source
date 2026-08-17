@@ -18,7 +18,7 @@ phase:
      setup time (never blocking).
 
 This file proves all three with real function calls — only the paid Claude
-API boundary (`call_claude_structured`/`call_claude_structured_with_usage`)
+API boundary (`call_llm_structured`/`call_llm_structured_with_usage`)
 is ever stubbed.
 """
 
@@ -115,7 +115,7 @@ class TestNarrationPovReachesRealClaudeCalls(unittest.TestCase):
             captured.update(kwargs)
             return _blueprint_response()
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_prompt.generate_story_blueprint(
                 _story(), SimpleNamespace(niche="horror", tone="tense"),
                 narration_pov="first_person_storytime",
@@ -129,7 +129,7 @@ class TestNarrationPovReachesRealClaudeCalls(unittest.TestCase):
             captured.update(kwargs)
             return _section_response()
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_prompt.generate_section(
                 label="SECTION 1", story=_story(), blueprint={"hook": "h"},
                 prior_sections_summary=[], visual_intent_accumulator={"avoid_repeating": []},
@@ -145,7 +145,7 @@ class TestNarrationPovReachesRealClaudeCalls(unittest.TestCase):
             captured.update(kwargs)
             return _section_response()
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_prompt.generate_section(
                 label="SECTION 1", story=_story(), blueprint={"hook": "h"},
                 prior_sections_summary=[], visual_intent_accumulator={"avoid_repeating": []},
@@ -160,7 +160,7 @@ class TestNarrationPovReachesRealClaudeCalls(unittest.TestCase):
             captured.update(kwargs)
             return {"voice_script": "[INTRO]\nHola.\n[OUTRO]\nAdios."}
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_prompt.generate_native_script(
                 voice_script="[INTRO]\nHi.\n[OUTRO]\nBye.",
                 target_language="es", niche="horror", tone="tense",
@@ -175,7 +175,7 @@ class TestNarrationPovReachesRealClaudeCalls(unittest.TestCase):
             captured.update(kwargs)
             return {"title": "t", "voice_script": "narration"}
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_prompt.generate_short_episode_script(
                 part_plan={"part": 1, "_total_parts": 3},
                 long_voice_script="long form text",
@@ -205,7 +205,7 @@ class TestGenerateScriptSectionsThreadsNarrationPovToEverySection(unittest.TestC
         blueprint = _blueprint_response()
         channel = SimpleNamespace(niche="horror", tone="tense")
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             result = agent2_scripts.generate_script_sections(
                 story=story, blueprint=blueprint, channel=channel, channel_voice=None,
                 narration_pov="first_person_storytime",
@@ -224,7 +224,7 @@ class TestGenerateScriptSectionsThreadsNarrationPovToEverySection(unittest.TestC
             captured_messages.append(kwargs["user_message"])
             return _section_response()
 
-        with patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_structured):
             agent2_scripts.generate_script_sections(
                 story=_story(), blueprint=_blueprint_response(),
                 channel=SimpleNamespace(niche="horror", tone="tense"), channel_voice=None,
@@ -353,18 +353,18 @@ class TestGenerateMultilingualScriptsThreadsNarrationPov(unittest.TestCase):
         # the translation path — patch the helper that computes it.
         captured = {}
 
-        def fake_call_claude_structured(**kwargs):
+        def fake_call_llm_structured(**kwargs):
             captured.update(kwargs)
             return {"voice_script": "[INTRO]\nLo escuché de nuevo.\n[OUTRO]\nNunca volví."}
 
         with (
             patch.object(agent2_scripts, "_required_script_languages", return_value=["en", "es"]),
-            patch.object(agent2_prompt, "call_claude_structured", side_effect=fake_call_claude_structured),
+            patch.object(agent2_prompt, "call_llm_structured", side_effect=fake_call_llm_structured),
         ):
             agent2_scripts.generate_multilingual_scripts(content, channel, db)
 
         # generate_native_script() (real function) builds "Narration POV: ..."
-        # into the user_message it hands to call_claude_structured() — this
+        # into the user_message it hands to call_llm_structured() — this
         # proves config.narration_pov actually reached the real adapter call,
         # not just that some kwarg by that name exists.
         self.assertIn("Narration POV: first_person_storytime", captured.get("user_message", ""))

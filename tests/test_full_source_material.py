@@ -14,8 +14,8 @@ one real ceiling, `story.MAX_SOURCE_EXCERPT_CHARS` (60,000 chars).
 This proves the value actually survives from Story.body through to the real
 user_message sent to Claude in generate_story_blueprint()/generate_section()/
 generate_section() — a multi-function data-flow chain — with only the
-paid Claude call boundary stubbed (call_claude_with_tools / call_claude /
-call_claude_structured), never the internal truncation/assembly logic.
+paid Claude call boundary stubbed (call_llm_with_tools / call_llm /
+call_llm_structured), never the internal truncation/assembly logic.
 """
 
 from __future__ import annotations
@@ -85,8 +85,8 @@ class TestStoryFromDictTruncatesAtSharedCeiling(unittest.TestCase):
 
 
 class TestFetchBatchUsesRaisedTokenBudgetAndPreservesFullBody(unittest.TestCase):
-    """Runtime proof for fetch_batch() itself — only call_claude_with_tools /
-    call_claude are stubbed; _parse_story/_story_from_dict run for real."""
+    """Runtime proof for fetch_batch() itself — only call_llm_with_tools /
+    call_llm are stubbed; _parse_story/_story_from_dict run for real."""
 
     def test_direct_json_response_preserves_long_body_and_uses_raised_max_tokens(self):
         long_body = _long_body(40_000)
@@ -101,7 +101,7 @@ class TestFetchBatchUsesRaisedTokenBudgetAndPreservesFullBody(unittest.TestCase)
             calls.append({"system_prompt": system_prompt, "user_message": user_message, **kwargs})
             return response_json
 
-        with patch.object(fetcher, "call_claude_with_tools", side_effect=fake_tools_call):
+        with patch.object(fetcher, "call_llm_with_tools", side_effect=fake_tools_call):
             stories = fetcher.fetch_batch(
                 sources=[("r/nosleep", "reddit", 1.0)],
                 niche="horror stories",
@@ -128,7 +128,7 @@ class TestFetchBatchUsesRaisedTokenBudgetAndPreservesFullBody(unittest.TestCase)
             calls.append(kwargs)
             return response_json
 
-        with patch.object(fetcher, "call_claude_with_tools", side_effect=fake_tools_call):
+        with patch.object(fetcher, "call_llm_with_tools", side_effect=fake_tools_call):
             fetcher.fetch_batch(sources=[("r/nosleep", "reddit", 1.0)], niche="horror stories")
 
         self.assertEqual(len(calls), 1)
@@ -154,8 +154,8 @@ class TestFetchBatchUsesRaisedTokenBudgetAndPreservesFullBody(unittest.TestCase)
             return reformatted_json
 
         with (
-            patch.object(fetcher, "call_claude_with_tools", side_effect=fake_tools_call),
-            patch.object(fetcher, "call_claude", side_effect=fake_reformat_call),
+            patch.object(fetcher, "call_llm_with_tools", side_effect=fake_tools_call),
+            patch.object(fetcher, "call_llm", side_effect=fake_reformat_call),
         ):
             stories = fetcher.fetch_batch(
                 sources=[("r/nosleep", "reddit", 1.0)],
@@ -181,7 +181,7 @@ class TestBlueprintAndSectionReceiveFullSourceMaterial(unittest.TestCase):
     """Runtime proof that generate_story_blueprint()/generate_section()
     actually forward the full (up to the shared ceiling) source body to
     Claude — the multi-function propagation the roadmap depends on. Only
-    call_claude_structured/call_claude are stubbed. (auto_correct_script
+    call_llm_structured/call_llm are stubbed. (auto_correct_script
     was deleted by the post-roadmap deep audit — its forwarding test went
     with it.)"""
 
@@ -209,7 +209,7 @@ class TestBlueprintAndSectionReceiveFullSourceMaterial(unittest.TestCase):
                 "suggested_section_count": 3, "suggested_title": "t",
             }
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             system_prompt.generate_story_blueprint(story, channel)
 
         user_message = captured["user_message"]
@@ -233,7 +233,7 @@ class TestBlueprintAndSectionReceiveFullSourceMaterial(unittest.TestCase):
                 "open_questions": [], "suggests_outro": False, "visual_intent": [],
             }
 
-        with patch.object(system_prompt, "call_claude_structured", side_effect=fake_structured):
+        with patch.object(system_prompt, "call_llm_structured", side_effect=fake_structured):
             system_prompt.generate_section(
                 label="INTRO",
                 story=story,

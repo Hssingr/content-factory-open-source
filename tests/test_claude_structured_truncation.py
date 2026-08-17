@@ -8,7 +8,7 @@ tool_use block as a normal successful result.
 Root cause: Anthropic still returns a syntactically-valid tool_use `input`
 dict when generation is cut off mid-object — it is just missing whatever
 properties weren't generated yet. `call_claude_structured_with_usage()`
-(app/services/claude_client.py) now checks `response.stop_reason` and raises
+(app/services/anthropic_llm_client.py) now checks `response.stop_reason` and raises
 loudly instead of silently returning that partial dict.
 
 Only the paid Claude API boundary (`anthropic.Anthropic`, via `_get_client()`)
@@ -21,7 +21,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from app.services import claude_client
+from app.services import anthropic_llm_client
 
 _SCHEMA = {
     "type": "object",
@@ -58,9 +58,9 @@ class TruncatedStructuredResponseTest(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
             with self.assertRaises(ValueError) as ctx:
-                claude_client.call_claude_structured(
+                anthropic_llm_client.call_claude_structured(
                     task="channel_research",
                     system_prompt="system",
                     user_message="user",
@@ -85,8 +85,8 @@ class TruncatedStructuredResponseTest(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result = claude_client.call_claude_structured(
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result = anthropic_llm_client.call_claude_structured(
                 task="channel_research",
                 system_prompt="system",
                 user_message="user",
@@ -107,8 +107,8 @@ class TruncatedStructuredResponseTest(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result = claude_client.call_claude_structured(
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result = anthropic_llm_client.call_claude_structured(
                 task="channel_research",
                 system_prompt="system",
                 user_message="user",
@@ -127,8 +127,8 @@ class TruncatedStructuredResponseTest(unittest.TestCase):
         fake_client = MagicMock()
         fake_client.messages.create.return_value = response
 
-        with patch.object(claude_client, "_get_client", return_value=fake_client):
-            result, usage = claude_client.call_claude_structured_with_usage(
+        with patch.object(anthropic_llm_client, "_get_client", return_value=fake_client):
+            result, usage = anthropic_llm_client.call_claude_structured_with_usage(
                 task="channel_research",
                 system_prompt="system",
                 user_message="user",
